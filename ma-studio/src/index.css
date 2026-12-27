@@ -1038,3 +1038,105 @@ body {
   align-items: center;
   gap: 5px;
 }
+/* =========================================================
+   v0.4 LIVE TREND OSCILLOSCOPE STYLES
+   ========================================================= */
+.trend-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-surface);
+}
+
+.trend-seg {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.trend-legend-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.trend-pen-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-main);
+}
+
+.trend-pen-card.muted {
+  opacity: 0.45;
+}
+
+.pen-swatch {
+  width: 4px;
+  height: 26px;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.pen-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pen-title {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.pen-stats {
+  display: flex;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pen-stats strong {
+  color: var(--text-main);
+}
+
+.trend-cursor-box {
+  margin-left: auto;
+  padding: 4px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: right;
+}
+
+.trend-canvas-wrap {
+  flex: 1;
+  min-height: 200px;
+  overflow: hidden;
+  padding: 6px;
+  background: var(--bg-panel);
+}
+
+.trend-svg {
+  display: block;
+  cursor: crosshair;
+}
+
+.trend-axis-text {
+  fill: var(--text-muted);
+  font-size: 10px;
+}

@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import TrendChart, { type TrendSample } from "./components/TrendChart";
 
 type DataType = "BOOL" | "INT" | "FLOAT" | "STRING";
 
@@ -51,7 +52,7 @@ interface TagFormState {
 type ThemeMode = "light" | "dark";
 type AccentMode = "steel" | "orange";
 type DragTarget = "left" | "right" | "console" | null;
-type WorkspaceTab = "watch" | "editor" | "alarms";
+type WorkspaceTab = "watch" | "trend" | "editor" | "alarms";
 
 const API_BASE = "http://127.0.0.1:8000";
 const WS_URL = "ws://127.0.0.1:8000/ws/tags";
@@ -137,6 +138,15 @@ function IconTable() {
   );
 }
 
+function IconTrend() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M2 13V2.5M2 13h12" />
+      <path d="M3.5 10.5 6.5 7 9 9.2 13.5 4" />
+    </svg>
+  );
+}
+
 function IconTag() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
@@ -201,6 +211,7 @@ export default function App() {
   const [onlineEnabled, setOnlineEnabled] = useState(true);
   const [connected, setConnected] = useState(false);
   const [tags, setTags] = useState<TagItem[]>([]);
+  const [trendBuffer, setTrendBuffer] = useState<TrendSample[]>([]);
   const [selectedTagId, setSelectedTagId] = useState<string>("CONV.SPEED_HZ");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("watch");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -221,7 +232,7 @@ export default function App() {
       id: 1,
       time: clockNow(),
       level: "info",
-      message: "MA Machine Studio v0.3.0 initialized. Loading SQLite project file...",
+      message: "MA Machine Studio v0.4.0 initialized. Live Trend recorder ready.",
     },
   ]);
 
@@ -306,7 +317,7 @@ export default function App() {
     };
   }, [dragging]);
 
-  /* WebSocket Live Connection */
+  /* WebSocket Live Connection + Background Trend Recorder */
   useEffect(() => {
     if (!onlineEnabled) {
       setConnected(false);
@@ -329,8 +340,21 @@ export default function App() {
       ws.onmessage = (event) => {
         try {
           const data: SnapshotPayload = JSON.parse(event.data);
+          const nowStr = clockNow();
           setTags(data.tags);
-          setLastSync(clockNow());
+          setLastSync(nowStr);
+
+          /* Record numeric values into Live Trend ring buffer (max 240 pts = 2 min) */
+          const numericValues: Record<string, number> = {};
+          for (const t of data.tags) {
+            if ((t.data_type === "FLOAT" || t.data_type === "INT") && typeof t.value === "number") {
+              numericValues[t.id] = t.value;
+            }
+          }
+          setTrendBuffer((prev) => [
+            ...prev.slice(-239),
+            { time: nowStr, epochMs: Date.now(), values: numericValues },
+          ]);
 
           const speedTag = data.tags.find((t) => t.id === "CONV.SPEED_HZ");
           if (speedTag && !initSpeedRef.current && speedTag.value !== null) {
@@ -351,7 +375,7 @@ export default function App() {
                 id: nextAlarmId,
                 tagId: "ALM.OVERHEAT",
                 message: `Motor temperature exceeded 75.0 °C (${tempVal} °C)`,
-                raisedAt: clockNow(),
+                raisedAt: nowStr,
                 clearedAt: null,
                 active: true,
                 acknowledged: false,
@@ -363,7 +387,7 @@ export default function App() {
             setAlarms((prev) =>
               prev.map((a) =>
                 a.tagId === "ALM.OVERHEAT" && a.active
-                  ? { ...a, active: false, clearedAt: clockNow() }
+                  ? { ...a, active: false, clearedAt: nowStr }
                   : a
               )
             );
@@ -562,6 +586,8 @@ export default function App() {
 
   const unackedCount = alarms.filter((a) => !a.acknowledged || a.active).length;
 
+  const numericTags = tags.filter((t) => t.data_type === "FLOAT" || t.data_type === "INT");
+
   const filteredTags = tags.filter((t) => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
@@ -636,6 +662,15 @@ export default function App() {
                   }}
                 >
                   <span>Watch Table</span>
+                </button>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    setActiveTab("trend");
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Live Trend</span>
                 </button>
                 <button
                   className="menu-item"
@@ -746,7 +781,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="menu-right mono">{projectName} — v0.3.0</div>
+        <div className="menu-right mono">{projectName} — v0.4.0</div>
       </nav>
 
       {/* 2. Compact Engineering Toolbar */}
@@ -784,6 +819,11 @@ export default function App() {
           <button className="tb-btn" onClick={openCreateForm} title="Create new Tag in .ma project">
             <IconPlus />
             <span>New Tag</span>
+          </button>
+
+          <button className="tb-btn" onClick={() => setActiveTab("trend")} title="Open Live Trend">
+            <IconTrend />
+            <span>Trend</span>
           </button>
 
           <button
@@ -842,6 +882,16 @@ export default function App() {
                     <span>Watch Table 1</span>
                   </span>
                   <span className="tree-meta mono">{tags.length}</span>
+                </div>
+                <div
+                  className={`tree-node ${activeTab === "trend" ? "active" : ""}`}
+                  onClick={() => setActiveTab("trend")}
+                >
+                  <span className="tree-node-left">
+                    <IconTrend />
+                    <span>Live Trend</span>
+                  </span>
+                  <span className="tree-meta mono run">REC</span>
                 </div>
                 <div
                   className={`tree-node ${activeTab === "editor" ? "active" : ""}`}
@@ -919,6 +969,13 @@ export default function App() {
               <IconTable />
               <span>Watch Table 1</span>
               <span className="tab-badge mono">{tags.length}</span>
+            </button>
+            <button
+              className={`tab-btn ${activeTab === "trend" ? "active" : ""}`}
+              onClick={() => setActiveTab("trend")}
+            >
+              <IconTrend />
+              <span>Live Trend</span>
             </button>
             <button
               className={`tab-btn ${activeTab === "editor" ? "active" : ""}`}
@@ -1048,7 +1105,19 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 2: TAG EDITOR (.ma SQLITE) */}
+          {/* TAB 2: LIVE TREND OSCILLOSCOPE */}
+          {activeTab === "trend" && (
+            <TrendChart
+              samples={trendBuffer}
+              numericTags={numericTags}
+              onClear={() => {
+                setTrendBuffer([]);
+                pushLog("info", "Live Trend buffer cleared.");
+              }}
+            />
+          )}
+
+          {/* TAB 3: TAG EDITOR (.ma SQLITE) */}
           {activeTab === "editor" && (
             <>
               <div className="subbar">
@@ -1253,7 +1322,7 @@ export default function App() {
             </>
           )}
 
-          {/* TAB 3: ALARM SUMMARY */}
+          {/* TAB 4: ALARM SUMMARY */}
           {activeTab === "alarms" && (
             <div className="pane-scroll">
               <div className="subbar">

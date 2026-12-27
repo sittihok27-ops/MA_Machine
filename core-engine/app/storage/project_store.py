@@ -14,6 +14,12 @@ DEFAULT_TAGS = [
     ("ALM.OVERHEAT", "Motor Overheat Alarm (>75°C)", "simulator", "SIM_M100", "BOOL", "", 0),
 ]
 
+# เซ็นเซอร์ 3D (สร้างเพิ่มให้อัตโนมัติแม้เปิดไฟล์โปรเจกต์เดิม)
+SENSOR_SYSTEM_TAGS = [
+    ("SENS.PHOTO_1", "3D Photoelectric Sensor", "simulator", "SIM_X0", "BOOL", "", 1),
+    ("SENS.METAL_1", "3D Inductive Metal Sensor", "simulator", "SIM_X1", "BOOL", "", 1),
+]
+
 DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
     {
         "id": "conv-01",
@@ -23,6 +29,9 @@ DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
         "rotationY": 0.0,
         "scale": [4.8, 1.0, 1.0],
         "bindTag": "CONV.SPEED_HZ",
+        "parentId": None,
+        "driveMotorId": "motor-01",
+        "driveCouplingId": "belt-01",
     },
     {
         "id": "motor-01",
@@ -32,24 +41,47 @@ DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
         "rotationY": 0.0,
         "scale": [1.0, 1.0, 1.0],
         "bindTag": "MOTOR.TEMP_C",
+        "parentId": "conv-01",
+    },
+    {
+        "id": "belt-01",
+        "type": "drive_belt",
+        "name": "Main Drive Belt",
+        "position": [-2.1, 0.62, 0.62],
+        "rotationY": 90.0,
+        "scale": [1.0, 1.0, 1.0],
+        "bindTag": "CONV.SPEED_HZ",
+        "parentId": "conv-01",
     },
     {
         "id": "vision-01",
         "type": "vision_arch",
         "name": "AI Vision Camera Station",
-        "position": [-0.65, 0.0, 0.0],
+        "position": [-0.8, 0.0, 0.0],
         "rotationY": 0.0,
         "scale": [1.0, 1.0, 1.0],
         "bindTag": "QC.OK_COUNT",
+        "parentId": "conv-01",
+    },
+    {
+        "id": "photo-01",
+        "type": "sensor_post",
+        "name": "Entry Photo Sensor",
+        "position": [0.1, 0.0, 0.65],
+        "rotationY": 0.0,
+        "scale": [1.0, 1.0, 1.0],
+        "bindTag": "SENS.PHOTO_1",
+        "parentId": "conv-01",
     },
     {
         "id": "laser-01",
         "type": "laser_head",
         "name": "Laser Marking Unit",
-        "position": [0.85, 0.0, 0.0],
+        "position": [0.95, 0.0, 0.0],
         "rotationY": 0.0,
         "scale": [1.0, 1.0, 1.0],
         "bindTag": "LASER.ENABLE",
+        "parentId": "conv-01",
     },
     {
         "id": "pusher-01",
@@ -59,6 +91,7 @@ DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
         "rotationY": 0.0,
         "scale": [1.0, 1.0, 1.0],
         "bindTag": "ALM.OVERHEAT",
+        "parentId": "conv-01",
     },
 ]
 
@@ -124,7 +157,16 @@ class ProjectStore:
                     """,
                     DEFAULT_TAGS,
                 )
-                conn.commit()
+
+            # เติม Tag เซ็นเซอร์ 3D เข้าไปอัตโนมัติถ้ายังไม่มี
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO tags (id, name, driver, address, data_type, unit, writable)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                SENSOR_SYSTEM_TAGS,
+            )
+            conn.commit()
 
             rows = conn.execute("SELECT * FROM tags ORDER BY rowid ASC").fetchall()
 

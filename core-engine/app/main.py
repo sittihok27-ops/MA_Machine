@@ -28,7 +28,9 @@ class SceneObjectItem(BaseModel):
     rotationY: float = 0.0
     scale: list[float] = [1.0, 1.0, 1.0]
     bindTag: str = ""
-
+    parentId: str | None = None
+    driveMotorId: str | None = None
+    driveCouplingId: str | None = None
 
 class SceneSaveRequest(BaseModel):
     objects: list[SceneObjectItem]

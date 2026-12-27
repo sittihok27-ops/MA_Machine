@@ -1,38 +1,70 @@
-import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
+import {
+  CONVEYOR_TYPES,
+  COUPLING_TYPES,
+  MOTOR_TYPES,
+  SENSOR_TYPES,
+  getPartBlueprint,
+  type PartBlueprint,
+  type SceneObjectItem,
+} from "../studio3d/catalog";
+import { buildPartGroup } from "../studio3d/geometry";
+import AssetDrawer from "../studio3d/AssetDrawer";
+import LogicPanel from "../studio3d/LogicPanel";
+import {
+  SCRIPT_SNIPPETS,
+  compileUserScript,
+  evaluateCondition,
+  parseTypedValue,
+  type LogicOverrides,
+  type LogicRule,
+  type LogicScriptApi,
+} from "../studio3d/logic";
 
-export interface SceneObjectItem {
-  id: string;
-  type: string;
-  name: string;
-  position: [number, number, number];
-  rotationY: number;
-  scale: [number, number, number];
-  bindTag: string;
-}
+export type { SceneObjectItem };
 
 export interface StudioTagRef {
   id: string;
   name: string;
   data_type: string;
   value: boolean | number | string | null;
+  writable?: boolean;
 }
 
 interface Machine3DStudioProps {
   apiBase: string;
   projectName: string;
   theme: "light" | "dark";
+  lang?: "en" | "th";
+  visible?: boolean;
   tags: StudioTagRef[];
   onLog: (level: "info" | "ok" | "cmd" | "alm", message: string) => void;
+  onSimRunningChange?: (running: boolean) => void;
 }
 
 type StudioMode = "edit" | "simulate";
 type GizmoMode = "translate" | "rotate" | "scale";
 type LaserMode = "stop_mark" | "fly_track";
 type PatternPreset = "square" | "circle" | "cross" | "zigzag" | "custom";
-type InspectorTab = "object" | "laser";
+type InspectorTab = "object" | "workpiece" | "laser" | "logic";
+type WorkpieceMaterial = "cardboard" | "aluminum" | "steel";
+type EndOfBeltBehavior = "despawn" | "hold";
+
+interface SceneHistory {
+  past: SceneObjectItem[][];
+  present: SceneObjectItem[];
+  future: SceneObjectItem[][];
+}
 
 interface PathPoint {
   x: number;
@@ -46,6 +78,9 @@ interface SimStats {
   done: number;
   oobCount: number;
   phase: string;
+  driveWarning: string | null;
+  activeSensors: string[];
+  firedRuleIds: string[];
 }
 
 interface ActiveWorkpiece {
@@ -56,108 +91,71 @@ interface ActiveWorkpiece {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   texture: THREE.CanvasTexture;
+  widthM: number;
+  heightM: number;
+  depthM: number;
+  material: WorkpieceMaterial;
+  isMetal: boolean;
   u: number;
-  state: "travel_in" | "marking" | "travel_out";
+  state: "travel_in" | "marking" | "travel_out" | "held";
   markProgress: number;
   lastPx: number | null;
   lastPy: number | null;
   hitOob: boolean;
 }
 
-interface PartBlueprint {
-  type: string;
-  label: string;
-  defaultName: string;
-  defaultPos: [number, number, number];
-  defaultScale: [number, number, number];
-  defaultTag: string;
+interface DragSnapshot {
+  parentId: string;
+  startPos: THREE.Vector3;
+  startRotY: number;
+  descendants: {
+    id: string;
+    startPos: THREE.Vector3;
+    startRotY: number;
+  }[];
 }
 
-const BOX_SIZE_M = 0.28;
-const BOX_HEIGHT_M = 0.2;
-const BOX_SIZE_MM = 280;
-const HALF_BOX_MM = BOX_SIZE_MM / 2;
+const MAX_HISTORY = 40;
 const GANTRY_LIMIT_X = 0.42;
 const GANTRY_LIMIT_Z = 0.4;
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-const PART_CATALOG: PartBlueprint[] = [
-  {
-    type: "conveyor",
-    label: "Conveyor",
-    defaultName: "Belt Conveyor",
-    defaultPos: [0, 0, 0],
-    defaultScale: [4.8, 1, 1],
-    defaultTag: "CONV.SPEED_HZ",
-  },
-  {
-    type: "motor",
-    label: "Motor",
-    defaultName: "Drive Motor",
-    defaultPos: [-2.1, 0.45, 0.92],
-    defaultScale: [1, 1, 1],
-    defaultTag: "MOTOR.TEMP_C",
-  },
-  {
-    type: "vision_arch",
-    label: "Vision Cam",
-    defaultName: "AI Vision Station",
-    defaultPos: [-0.65, 0, 0],
-    defaultScale: [1, 1, 1],
-    defaultTag: "QC.OK_COUNT",
-  },
-  {
-    type: "laser_head",
-    label: "Laser Unit",
-    defaultName: "2-Axis Laser Station",
-    defaultPos: [0.85, 0, 0],
-    defaultScale: [1, 1, 1],
-    defaultTag: "LASER.ENABLE",
-  },
-  {
-    type: "pusher",
-    label: "Pusher",
-    defaultName: "Reject Pusher",
-    defaultPos: [1.9, 0.72, -0.78],
-    defaultScale: [1, 1, 1],
-    defaultTag: "ALM.OVERHEAT",
-  },
-  {
-    type: "frame_block",
-    label: "Alu Frame",
-    defaultName: "Aluminum Structure",
-    defaultPos: [0, 0.5, -1.6],
-    defaultScale: [1.2, 1.0, 0.8],
-    defaultTag: "",
-  },
-  {
-    type: "safety_guard",
-    label: "Safety Guard",
-    defaultName: "Safety Guard Panel",
-    defaultPos: [0, 0, 1.35],
-    defaultScale: [2.2, 1.6, 1],
-    defaultTag: "",
-  },
-  {
-    type: "control_box",
-    label: "PLC Cabinet",
-    defaultName: "Control Cabinet",
-    defaultPos: [-2.8, 0, -1.3],
-    defaultScale: [1, 1, 1],
-    defaultTag: "SYS.RUN_CMD",
-  },
-  {
-    type: "sensor_post",
-    label: "Sensor",
-    defaultName: "Photoelectric Sensor",
-    defaultPos: [0.2, 0, 0.65],
-    defaultScale: [1, 1, 1],
-    defaultTag: "SYS.RUN_CMD",
-  },
-];
-
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+function cloneScene(list: SceneObjectItem[]): SceneObjectItem[] {
+  return list.map((item) => ({
+    ...item,
+    position: [item.position[0], item.position[1], item.position[2]],
+    scale: [item.scale[0], item.scale[1], item.scale[2]],
+  }));
+}
+
+function loadSavedRules(): LogicRule[] {
+  try {
+    const raw = localStorage.getItem("ma-logic-rules-v1");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function getDescendantIds(rootId: string, allObjects: SceneObjectItem[]): Set<string> {
+  const result = new Set<string>();
+  const queue = [rootId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const obj of allObjects) {
+      if (obj.parentId === current && !result.has(obj.id) && obj.id !== rootId) {
+        result.add(obj.id);
+        queue.push(obj.id);
+      }
+    }
+  }
+  return result;
 }
 
 function buildPresetNormalized(preset: Exclude<PatternPreset, "custom">): PathPoint[] {
@@ -187,7 +185,6 @@ function buildPresetNormalized(preset: Exclude<PatternPreset, "custom">): PathPo
       { x: 0, y: 0.5 },
     ];
   }
-  // zigzag
   return [
     { x: -0.5, y: -0.45, penUp: true },
     { x: 0.5, y: -0.45 },
@@ -236,19 +233,36 @@ function samplePathAt(points: PathPoint[], t: number): { x: number; y: number; f
   return { x: last.x, y: last.y, firing: true };
 }
 
-function createWorkpiece(id: number): ActiveWorkpiece {
+function createWorkpiece(
+  id: number,
+  material: WorkpieceMaterial,
+  widthMm: number,
+  heightMm: number,
+  depthMm: number
+): ActiveWorkpiece {
+  const widthM = widthMm / 1000;
+  const heightM = heightMm / 1000;
+  const depthM = depthMm / 1000;
+  const isMetal = material === "aluminum" || material === "steel";
+
+  const palette =
+    material === "aluminum"
+      ? { top: "#cfd6df", border: "#9aa5b4", side: 0xbac4d0, metalness: 0.6, roughness: 0.3 }
+      : material === "steel"
+      ? { top: "#56606d", border: "#373f49", side: 0x4b5563, metalness: 0.65, roughness: 0.4 }
+      : { top: "#cda069", border: "#9d7443", side: 0xb9854c, metalness: 0.05, roughness: 0.72 };
+
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext("2d")!;
 
-  // Cardboard / aluminum plate top texture with subtle alignment frame
-  ctx.fillStyle = "#cda069";
+  ctx.fillStyle = palette.top;
   ctx.fillRect(0, 0, 256, 256);
-  ctx.strokeStyle = "#9d7443";
+  ctx.strokeStyle = palette.border;
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 250, 250);
-  ctx.strokeStyle = "rgba(80, 56, 30, 0.25)";
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.16)";
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(128, 12);
@@ -259,9 +273,17 @@ function createWorkpiece(id: number): ActiveWorkpiece {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  const sideMat = new THREE.MeshStandardMaterial({ color: 0xb9854c, roughness: 0.7 });
-  const topMat = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.65 });
-  const geo = new THREE.BoxGeometry(BOX_SIZE_M, BOX_HEIGHT_M, BOX_SIZE_M);
+  const sideMat = new THREE.MeshStandardMaterial({
+    color: palette.side,
+    metalness: palette.metalness,
+    roughness: palette.roughness,
+  });
+  const topMat = new THREE.MeshStandardMaterial({
+    map: texture,
+    metalness: palette.metalness * 0.7,
+    roughness: palette.roughness,
+  });
+  const geo = new THREE.BoxGeometry(widthM, heightM, depthM);
   const mesh = new THREE.Mesh(geo, [sideMat, sideMat, topMat, sideMat, sideMat, sideMat]);
 
   return {
@@ -272,6 +294,11 @@ function createWorkpiece(id: number): ActiveWorkpiece {
     canvas,
     ctx,
     texture,
+    widthM,
+    heightM,
+    depthM,
+    material,
+    isMetal,
     u: 0,
     state: "travel_in",
     markProgress: 0,
@@ -289,272 +316,42 @@ function disposeWorkpiece(wp: ActiveWorkpiece, parent: THREE.Object3D): void {
   wp.texture.dispose();
 }
 
-function buildPartGroup(item: SceneObjectItem): THREE.Group {
-  const group = new THREE.Group();
-  group.userData.sceneObjId = item.id;
-  group.userData.partType = item.type;
-
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x6b7785, metalness: 0.45, roughness: 0.45 });
-  const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x2c333d, metalness: 0.4, roughness: 0.55 });
-  const aluMat = new THREE.MeshStandardMaterial({ color: 0xb8c1cc, metalness: 0.5, roughness: 0.35 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: 0x1d5b9b, metalness: 0.25, roughness: 0.45 });
-  const hazardMat = new THREE.MeshStandardMaterial({ color: 0xd9722b, metalness: 0.2, roughness: 0.5 });
-
-  if (item.type === "conveyor") {
-    const bed = new THREE.Mesh(new THREE.BoxGeometry(1, 0.12, 0.86), darkMetalMat);
-    bed.position.set(0, 0.72, 0);
-    group.add(bed);
-
-    const railL = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.16, 0.06), aluMat);
-    railL.position.set(0, 0.74, 0.45);
-    group.add(railL);
-
-    const railR = railL.clone();
-    railR.position.z = -0.45;
-    group.add(railR);
-
-    const legGeo = new THREE.BoxGeometry(0.06, 0.72, 0.06);
-    const legPositions: [number, number][] = [
-      [-0.44, 0.4],
-      [-0.44, -0.4],
-      [0.44, 0.4],
-      [0.44, -0.4],
-    ];
-    for (const [lx, lz] of legPositions) {
-      const leg = new THREE.Mesh(legGeo, steelMat);
-      leg.position.set(lx, 0.36, lz);
-      group.add(leg);
-    }
-
-    const beltSlatGroup = new THREE.Group();
-    const slatMat = new THREE.MeshStandardMaterial({ color: 0x454f5b, roughness: 0.85 });
-    for (let i = 0; i < 12; i++) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.014, 0.78), slatMat);
-      slat.position.set(-0.46 + i * 0.084, 0.785, 0);
-      beltSlatGroup.add(slat);
-    }
-    group.add(beltSlatGroup);
-    group.userData.beltSlatGroup = beltSlatGroup;
-  } else if (item.type === "motor") {
-    const base = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.1, 0.46), darkMetalMat);
-    base.position.set(0, 0.05, 0);
-    group.add(base);
-
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x2f5f8f,
-      metalness: 0.5,
-      roughness: 0.4,
-      emissive: new THREE.Color(0x000000),
-      emissiveIntensity: 0.6,
-    });
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.52, 20), bodyMat);
-    body.rotation.z = Math.PI / 2;
-    body.position.set(0, 0.3, 0);
-    group.add(body);
-    group.userData.motorBodyMat = bodyMat;
-
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.24, 14), aluMat);
-    shaft.rotation.x = Math.PI / 2;
-    shaft.position.set(0, 0.3, -0.3);
-    group.add(shaft);
-
-    const fan = new THREE.Group();
-    fan.position.set(0.28, 0.3, 0);
-    const blade1 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.32, 0.06), hazardMat);
-    const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.06, 0.32), hazardMat);
-    fan.add(blade1, blade2);
-    group.add(fan);
-    group.userData.motorFan = fan;
-  } else if (item.type === "vision_arch") {
-    const postL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.75, 0.08), aluMat);
-    postL.position.set(0, 0.875, 0.58);
-    const postR = postL.clone();
-    postR.position.z = -0.58;
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 1.24), aluMat);
-    beam.position.set(0, 1.72, 0);
-    group.add(postL, postR, beam);
-
-    const cam = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.18), darkMetalMat);
-    cam.position.set(0, 1.56, 0);
-    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.1, 16), steelMat);
-    lens.position.set(0, 1.41, 0);
-    group.add(cam, lens);
-
-    const ledMat = new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
-      emissive: 0x22c55e,
-      emissiveIntensity: 0.35,
-    });
-    const led = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.04, 0.2), ledMat);
-    led.position.set(0, 1.68, 0);
-    group.add(led);
-    group.userData.visionLedMat = ledMat;
-
-    const fovCone = new THREE.Mesh(
-      new THREE.ConeGeometry(0.32, 0.62, 4),
-      new THREE.MeshBasicMaterial({ color: 0x3c82c7, transparent: true, opacity: 0.14, depthWrite: false })
-    );
-    fovCone.position.set(0, 1.08, 0);
-    fovCone.rotation.y = Math.PI / 4;
-    group.add(fovCone);
-  } else if (item.type === "laser_head") {
-    // 4-Post 2-Axis X-Y Gantry Frame
-    const postGeo = new THREE.BoxGeometry(0.07, 1.85, 0.07);
-    const posts: [number, number][] = [
-      [-0.48, 0.58],
-      [0.48, 0.58],
-      [-0.48, -0.58],
-      [0.48, -0.58],
-    ];
-    for (const [px, pz] of posts) {
-      const p = new THREE.Mesh(postGeo, steelMat);
-      p.position.set(px, 0.925, pz);
-      group.add(p);
-    }
-
-    // Two X-axis linear rails
-    const xRailF = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.07, 0.07), aluMat);
-    xRailF.position.set(0, 1.82, 0.58);
-    const xRailB = xRailF.clone();
-    xRailB.position.z = -0.58;
-    group.add(xRailF, xRailB);
-
-    // Moving X-Axis Bridge
-    const carriageX = new THREE.Group();
-    const zBeam = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 1.24), darkMetalMat);
-    zBeam.position.set(0, 1.74, 0);
-    const sliderF = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.09, 0.1), hazardMat);
-    sliderF.position.set(0, 1.82, 0.58);
-    const sliderB = sliderF.clone();
-    sliderB.position.z = -0.58;
-    carriageX.add(zBeam, sliderF, sliderB);
-
-    // Moving Z-Axis Laser Head Carriage
-    const carriageZ = new THREE.Group();
-    const headBody = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.3, 0.22), accentMat);
-    headBody.position.set(0, 1.56, 0);
-    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.068, 0.14, 16), darkMetalMat);
-    nozzle.position.set(0, 1.35, 0);
-    carriageZ.add(headBody, nozzle);
-
-    // Dynamic Laser Beam (unit height = 1, scaled live from nozzle y=1.28 to hit target)
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xff2d20,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 1, 10), beamMat);
-    beam.position.set(0, 1.13, 0);
-    beam.scale.y = 0.3;
-    beam.visible = false;
-    carriageZ.add(beam);
-
-    // Glowing Burn Spark Dot
-    const spark = new THREE.Mesh(
-      new THREE.SphereGeometry(0.026, 10, 10),
-      new THREE.MeshBasicMaterial({ color: 0xffc83d })
-    );
-    spark.position.set(0, 0.99, 0);
-    spark.visible = false;
-    carriageZ.add(spark);
-
-    carriageX.add(carriageZ);
-    group.add(carriageX);
-
-    group.userData.laserCarriageX = carriageX;
-    group.userData.laserCarriageZ = carriageZ;
-    group.userData.laserBeam = beam;
-    group.userData.laserSpark = spark;
-  } else if (item.type === "pusher") {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.55), aluMat);
-    body.position.set(0, 0.11, -0.15);
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.06), darkMetalMat);
-    cap.position.set(0, 0.11, 0.14);
-    group.add(body, cap);
-
-    const piston = new THREE.Group();
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.55, 12), steelMat);
-    rod.rotation.x = Math.PI / 2;
-    rod.position.set(0, 0.11, 0.34);
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.16, 0.04), hazardMat);
-    plate.position.set(0, 0.11, 0.62);
-    piston.add(rod, plate);
-    group.add(piston);
-    group.userData.pistonGroup = piston;
-  } else if (item.type === "frame_block") {
-    const cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), aluMat);
-    cube.position.set(0, 0.5, 0);
-    const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(1.002, 1.002, 1.002)),
-      new THREE.LineBasicMaterial({ color: 0x3b4450 })
-    );
-    edges.position.set(0, 0.5, 0);
-    group.add(cube, edges);
-  } else if (item.type === "safety_guard") {
-    const glass = new THREE.Mesh(
-      new THREE.BoxGeometry(1, 1, 0.03),
-      new THREE.MeshStandardMaterial({
-        color: 0x94b8d7,
-        transparent: true,
-        opacity: 0.32,
-        roughness: 0.15,
-      })
-    );
-    glass.position.set(0, 0.5, 0);
-    const topBar = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.05, 0.06), hazardMat);
-    topBar.position.set(0, 1.0, 0);
-    const botBar = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.06, 0.06), darkMetalMat);
-    botBar.position.set(0, 0.03, 0);
-    group.add(glass, topBar, botBar);
-  } else if (item.type === "control_box") {
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.55, 0.52), steelMat);
-    cab.position.set(0, 0.775, 0);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.66, 1.44, 0.02), aluMat);
-    door.position.set(0, 0.775, 0.265);
-    const hmi = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.26, 0.03), darkMetalMat);
-    hmi.position.set(0, 1.18, 0.275);
-    group.add(cab, door, hmi);
-
-    const towerPost = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.24, 10), darkMetalMat);
-    towerPost.position.set(0.22, 1.67, 0);
-    const runMat = new THREE.MeshStandardMaterial({ color: 0x1b7a38, emissive: 0x1b7a38, emissiveIntensity: 0.2 });
-    const almMat = new THREE.MeshStandardMaterial({ color: 0xc42b2b, emissive: 0xc42b2b, emissiveIntensity: 0.1 });
-    const runLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.1, 14), runMat);
-    runLamp.position.set(0.22, 1.82, 0);
-    const almLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.1, 14), almMat);
-    almLamp.position.set(0.22, 1.93, 0);
-    group.add(towerPost, runLamp, almLamp);
-    group.userData.runLampMat = runMat;
-    group.userData.almLampMat = almMat;
-  } else {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.95, 12), aluMat);
-    pole.position.set(0, 0.475, 0);
-    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.04, 14), darkMetalMat);
-    foot.position.set(0, 0.02, 0);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.12, 0.12), hazardMat);
-    head.position.set(0, 0.88, 0);
-    group.add(pole, foot, head);
-  }
-
-  return group;
-}
-
 export default function Machine3DStudio({
   apiBase,
   projectName,
   theme,
+  lang = "en",
+  visible = true,
   tags,
   onLog,
+  onSimRunningChange,
 }: Machine3DStudioProps) {
-  const [objects, setObjects] = useState<SceneObjectItem[]>([]);
+  const [history, setHistory] = useState<SceneHistory>({
+    past: [],
+    present: [],
+    future: [],
+  });
+  const objects = history.present;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [studioMode, setStudioMode] = useState<StudioMode>("edit");
   const [simPlaying, setSimPlaying] = useState<boolean>(false);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
+  const [showLibrary, setShowLibrary] = useState<boolean>(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("object");
   const [dirty, setDirty] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+
+  /* v0.9 Physics & Custom Workpiece Configuration */
+  const [strictPhysics, setStrictPhysics] = useState<boolean>(true);
+  const [wpMaterial, setWpMaterial] = useState<WorkpieceMaterial>("aluminum");
+  const [wpWidthMm, setWpWidthMm] = useState<number>(280);
+  const [wpHeightMm, setWpHeightMm] = useState<number>(180);
+  const [wpDepthMm, setWpDepthMm] = useState<number>(280);
+  const [endBehavior, setEndBehavior] = useState<EndOfBeltBehavior>("despawn");
 
   /* Batch & Laser Job Configuration */
   const [targetQty, setTargetQty] = useState<number>(5);
@@ -567,15 +364,23 @@ export default function Machine3DStudio({
   const [customRawPoints, setCustomRawPoints] = useState<PathPoint[]>([]);
   const [isDrawingPad, setIsDrawingPad] = useState<boolean>(false);
 
+  /* v1.0 Visual Logic Rules & Custom Script State */
+  const [rules, setRules] = useState<LogicRule[]>(loadSavedRules);
+  const [scriptCode, setScriptCode] = useState<string>(SCRIPT_SNIPPETS[0].code);
+  const [scriptLoopEnabled, setScriptLoopEnabled] = useState<boolean>(false);
+  const [scriptError, setScriptError] = useState<string | null>(null);
+
   const [simStats, setSimStats] = useState<SimStats>({
     spawned: 0,
     marked: 0,
     done: 0,
     oobCount: 0,
     phase: "EDIT IDLE",
+    driveWarning: null,
+    activeSensors: [],
+    firedRuleIds: [],
   });
 
-  /* Compute active laser path in millimeters relative to box top center */
   const activePathMm = useMemo<PathPoint[]>(() => {
     if (patternPreset === "custom") {
       return customRawPoints.map((p) => ({
@@ -592,25 +397,104 @@ export default function Machine3DStudio({
   }, [patternPreset, patternSizeMm, laserOffsetX, laserOffsetY, customRawPoints]);
 
   const pathOutOfBounds = useMemo(
-    () => activePathMm.some((p) => Math.abs(p.x) > HALF_BOX_MM - 4 || Math.abs(p.y) > HALF_BOX_MM - 4),
-    [activePathMm]
+    () =>
+      activePathMm.some(
+        (p) => Math.abs(p.x) > wpWidthMm / 2 - 4 || Math.abs(p.y) > wpDepthMm / 2 - 4
+      ),
+    [activePathMm, wpWidthMm, wpDepthMm]
   );
+
+  /* Persist rules in localStorage */
+  useEffect(() => {
+    try {
+      localStorage.setItem("ma-logic-rules-v1", JSON.stringify(rules));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [rules]);
+
+  /* Notify App.tsx when 3D simulation is active (for background SIM indicator) */
+  useEffect(() => {
+    onSimRunningChange?.(studioMode === "simulate" && simPlaying);
+  }, [studioMode, simPlaying, onSimRunningChange]);
+
+  /* History helpers */
+  const commitObjects = useCallback(
+    (updater: (prev: SceneObjectItem[]) => SceneObjectItem[], markDirty = true) => {
+      setHistory((h) => {
+        const nextPresent = updater(h.present);
+        return {
+          past: [...h.past.slice(-(MAX_HISTORY - 1)), cloneScene(h.present)],
+          present: nextPresent,
+          future: [],
+        };
+      });
+      if (markDirty) setDirty(true);
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistory((h) => {
+      if (h.past.length === 0) return h;
+      const previous = h.past[h.past.length - 1];
+      return {
+        past: h.past.slice(0, -1),
+        present: cloneScene(previous),
+        future: [cloneScene(h.present), ...h.future].slice(0, MAX_HISTORY),
+      };
+    });
+    setDirty(true);
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHistory((h) => {
+      if (h.future.length === 0) return h;
+      const next = h.future[0];
+      return {
+        past: [...h.past, cloneScene(h.present)].slice(-MAX_HISTORY),
+        present: cloneScene(next),
+        future: h.future.slice(1),
+      };
+    });
+    setDirty(true);
+  }, []);
 
   /* Three.js Refs */
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const liveDimRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const orbitRef = useRef<OrbitControls | null>(null);
   const transformRef = useRef<TransformControls | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
+  const mateLinesRef = useRef<THREE.Group | null>(null);
   const meshMapRef = useRef(new Map<string, THREE.Group>());
   const workpieceRootRef = useRef<THREE.Group | null>(null);
   const workpiecesRef = useRef<ActiveWorkpiece[]>([]);
   const wpIdCounterRef = useRef<number>(1);
-  const isDraggingGizmoRef = useRef<boolean>(false);
 
+  /* Runtime Logic & Sensor Refs */
+  const sensorStateRef = useRef(new Map<string, boolean>());
+  const prevRuleMatchRef = useRef(new Map<string, boolean>());
+  const lastTagWriteRef = useRef(new Map<string, { val: string; ts: number }>());
+  const compiledScriptRef = useRef<((api: LogicScriptApi) => void) | null>(null);
+  const simTimeRef = useRef<number>(0);
+
+  const isDraggingGizmoRef = useRef<boolean>(false);
+  const lastGizmoEndRef = useRef<number>(0);
+  const dragSnapshotRef = useRef<DragSnapshot | null>(null);
+  const preDragSceneRef = useRef<SceneObjectItem[] | null>(null);
+
+  const visibleRef = useRef<boolean>(visible);
   const tagsRef = useRef<StudioTagRef[]>(tags);
   const objectsRef = useRef<SceneObjectItem[]>(objects);
+  const apiBaseRef = useRef<string>(apiBase);
+  const onLogRef = useRef(onLog);
+  const rulesRef = useRef<LogicRule[]>(rules);
+  const scriptLoopRef = useRef<boolean>(scriptLoopEnabled);
+
   const simConfigRef = useRef({
     studioMode,
     simPlaying,
@@ -618,6 +502,12 @@ export default function Machine3DStudio({
     laserMode,
     gateByTag,
     activePathMm,
+    strictPhysics,
+    wpMaterial,
+    wpWidthMm,
+    wpHeightMm,
+    wpDepthMm,
+    endBehavior,
   });
   const simCountersRef = useRef<SimStats>({
     spawned: 0,
@@ -625,12 +515,20 @@ export default function Machine3DStudio({
     done: 0,
     oobCount: 0,
     phase: "EDIT IDLE",
+    driveWarning: null,
+    activeSensors: [],
+    firedRuleIds: [],
   });
   const pendingManualSpawnRef = useRef<number>(0);
   const resetSimFlagRef = useRef<boolean>(false);
 
+  visibleRef.current = visible;
   tagsRef.current = tags;
   objectsRef.current = objects;
+  apiBaseRef.current = apiBase;
+  onLogRef.current = onLog;
+  rulesRef.current = rules;
+  scriptLoopRef.current = scriptLoopEnabled;
   simConfigRef.current = {
     studioMode,
     simPlaying,
@@ -638,9 +536,110 @@ export default function Machine3DStudio({
     laserMode,
     gateByTag,
     activePathMm,
+    strictPhysics,
+    wpMaterial,
+    wpWidthMm,
+    wpHeightMm,
+    wpDepthMm,
+    endBehavior,
   };
 
+  /* Compile JS Script when edited */
+  useEffect(() => {
+    const res = compileUserScript(scriptCode);
+    compiledScriptRef.current = res.fn;
+    setScriptError(res.error);
+  }, [scriptCode]);
+
+  /* Re-sync renderer dimensions cleanly when switching back to 3D Studio tab */
+  useEffect(() => {
+    if (!visible) return;
+    const raf = requestAnimationFrame(() => {
+      const container = viewportRef.current;
+      const camera = cameraRef.current;
+      const renderer = rendererRef.current;
+      if (!container || !camera || !renderer) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w >= 10 && h >= 10) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [visible]);
+
   const selectedObj = objects.find((o) => o.id === selectedId) ?? null;
+
+  const validParents = useMemo(() => {
+    if (!selectedObj) return [];
+    const blocked = getDescendantIds(selectedObj.id, objects);
+    blocked.add(selectedObj.id);
+    return objects.filter((o) => !blocked.has(o.id));
+  }, [selectedObj, objects]);
+
+  const motorParts = useMemo(() => objects.filter((o) => MOTOR_TYPES.has(o.type)), [objects]);
+  const couplingParts = useMemo(() => objects.filter((o) => COUPLING_TYPES.has(o.type)), [objects]);
+
+  const formatDimText = (type: string, scale: [number, number, number]) => {
+    const bp = getPartBlueprint(type);
+    const base = bp ? bp.baseDims : ([1, 1, 1] as [number, number, number]);
+    const w = base[0] * scale[0];
+    const h = base[1] * scale[1];
+    const d = base[2] * scale[2];
+    return `W ${w.toFixed(2)}m (${Math.round(w * 1000)}mm)  ×  H ${h.toFixed(2)}m  ×  D ${d.toFixed(2)}m`;
+  };
+
+  /* Rate-limited Tag Writer for 3D Sensors, Visual Rules & Scripts */
+  const pushTagToCore = useCallback((tagId: string, value: boolean | number | string, force = false) => {
+    if (!tagId) return;
+    const key = String(value);
+    const now = performance.now();
+    const prev = lastTagWriteRef.current.get(tagId);
+    if (!force && prev && prev.val === key && now - prev.ts < 800) return;
+    lastTagWriteRef.current.set(tagId, { val: key, ts: now });
+
+    fetch(`${apiBaseRef.current}/api/tags/${encodeURIComponent(tagId)}/write`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ value }),
+    }).catch(() => {});
+  }, []);
+
+  /* Procedural addPart helper usable by JS Scripts */
+  const addPartFromScript = useCallback(
+    (
+      type: string,
+      name: string,
+      pos: [number, number, number],
+      scale?: [number, number, number]
+    ) => {
+      const bp = getPartBlueprint(type);
+      const id = `${type}-${Date.now().toString(36).slice(-4)}-${Math.floor(Math.random() * 99)}`;
+      const next: SceneObjectItem = {
+        id,
+        type: bp ? bp.type : "frame_block",
+        name: name || bp?.defaultName || type,
+        position: [round2(pos[0] || 0), round2(pos[1] || 0), round2(pos[2] || 0)],
+        rotationY: 0,
+        scale: scale
+          ? [Math.max(0.1, round2(scale[0])), Math.max(0.1, round2(scale[1])), Math.max(0.1, round2(scale[2]))]
+          : bp
+          ? [...bp.defaultScale]
+          : [1, 1, 1],
+        bindTag: bp ? bp.defaultTag : "",
+        parentId: null,
+        driveMotorId: null,
+        driveCouplingId: null,
+      };
+      commitObjects((prev) => [...prev, next]);
+    },
+    [commitObjects]
+  );
+
+  const addPartFromScriptRef = useRef(addPartFromScript);
+  addPartFromScriptRef.current = addPartFromScript;
 
   /* Load scene layout from .ma SQLite */
   useEffect(() => {
@@ -648,16 +647,16 @@ export default function Machine3DStudio({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.objects)) {
-          setObjects(data.objects);
+          setHistory({ past: [], present: data.objects, future: [] });
           if (data.objects.length > 0) setSelectedId(data.objects[0].id);
         }
       })
       .catch(() => {
-        onLog("alm", "Failed to load 3D scene from Core Engine.");
+        onLogRef.current("alm", "Failed to load 3D scene from Core Engine.");
       });
   }, [apiBase]);
 
-  /* Initialize Three.js Viewport */
+  /* Initialize Three.js Viewport (Mounted once — runs live even when tab is hidden!) */
   useEffect(() => {
     const container = viewportRef.current;
     if (!container) return;
@@ -669,18 +668,21 @@ export default function Machine3DStudio({
     scene.add(wpRoot);
     workpieceRootRef.current = wpRoot;
 
-    const camera = new THREE.PerspectiveCamera(
-      45,
-      container.clientWidth / Math.max(1, container.clientHeight),
-      0.1,
-      120
-    );
+    const mateLines = new THREE.Group();
+    scene.add(mateLines);
+    mateLinesRef.current = mateLines;
+
+    const initW = Math.max(300, container.clientWidth);
+    const initH = Math.max(200, container.clientHeight);
+
+    const camera = new THREE.PerspectiveCamera(45, initW / initH, 0.1, 120);
     camera.position.set(5.4, 4.2, 5.8);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setSize(initW, initH);
+    rendererRef.current = renderer;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
@@ -706,7 +708,10 @@ export default function Machine3DStudio({
     orbitRef.current = orbit;
 
     const transform = new TransformControls(camera, renderer.domElement);
-    transform.setSize(0.8);
+    transform.setSize(0.95);
+    transform.showX = true;
+    transform.showY = true;
+    transform.showZ = true;
     transformRef.current = transform;
 
     const tcCompat = transform as unknown as {
@@ -719,37 +724,108 @@ export default function Machine3DStudio({
         : (transform as unknown as THREE.Object3D);
     scene.add(gizmoVisual);
 
+    tcCompat.addEventListener("objectChange", () => {
+      const obj = transform.object;
+      if (!obj || !isDraggingGizmoRef.current) return;
+
+      obj.scale.x = Math.max(0.1, obj.scale.x);
+      obj.scale.y = Math.max(0.1, obj.scale.y);
+      obj.scale.z = Math.max(0.1, obj.scale.z);
+
+      if (liveDimRef.current) {
+        const pType = (obj.userData.partType as string) || "";
+        const bp = getPartBlueprint(pType);
+        const base = bp ? bp.baseDims : ([1, 1, 1] as [number, number, number]);
+        const w = base[0] * obj.scale.x;
+        const h = base[1] * obj.scale.y;
+        const d = base[2] * obj.scale.z;
+        liveDimRef.current.textContent = `SIZE: ${w.toFixed(2)}m (${Math.round(w * 1000)}mm) × ${h.toFixed(2)}m × ${d.toFixed(2)}m  |  POS: (${obj.position.x.toFixed(2)}, ${obj.position.y.toFixed(2)}, ${obj.position.z.toFixed(2)})`;
+      }
+
+      const snap = dragSnapshotRef.current;
+      if (snap && snap.descendants.length > 0) {
+        const dRot = obj.rotation.y - snap.startRotY;
+        for (const child of snap.descendants) {
+          const cGrp = meshMapRef.current.get(child.id);
+          if (!cGrp) continue;
+          const rel = child.startPos.clone().sub(snap.startPos).applyAxisAngle(Y_AXIS, dRot);
+          cGrp.position.copy(obj.position).add(rel);
+          cGrp.rotation.y = child.startRotY + dRot;
+        }
+      }
+    });
+
     tcCompat.addEventListener("dragging-changed", (event) => {
       const active = Boolean(event.value);
       isDraggingGizmoRef.current = active;
       orbit.enabled = !active;
 
-      if (!active && transform.object) {
-        const obj = transform.object;
-        const id = obj.userData.sceneObjId as string | undefined;
-        if (id) {
-          setObjects((prev) =>
-            prev.map((item) =>
-              item.id === id
-                ? {
-                    ...item,
-                    position: [round2(obj.position.x), round2(obj.position.y), round2(obj.position.z)],
-                    rotationY: round2((obj.rotation.y * 180) / Math.PI),
-                    scale: [
-                      Math.max(0.1, round2(obj.scale.x)),
-                      Math.max(0.1, round2(obj.scale.y)),
-                      Math.max(0.1, round2(obj.scale.z)),
-                    ],
-                  }
-                : item
-            )
-          );
-          setDirty(true);
+      if (active && transform.object) {
+        preDragSceneRef.current = cloneScene(objectsRef.current);
+        const rootId = transform.object.userData.sceneObjId as string | undefined;
+        if (rootId) {
+          const descIds = getDescendantIds(rootId, objectsRef.current);
+          const descendants: DragSnapshot["descendants"] = [];
+          for (const cid of descIds) {
+            const cGrp = meshMapRef.current.get(cid);
+            if (cGrp) {
+              descendants.push({
+                id: cid,
+                startPos: cGrp.position.clone(),
+                startRotY: cGrp.rotation.y,
+              });
+            }
+          }
+          dragSnapshotRef.current = {
+            parentId: rootId,
+            startPos: transform.object.position.clone(),
+            startRotY: transform.object.rotation.y,
+            descendants,
+          };
         }
+      } else if (!active) {
+        lastGizmoEndRef.current = performance.now();
+
+        if (transform.object) {
+          const obj = transform.object;
+          const rootId = obj.userData.sceneObjId as string | undefined;
+          const snap = dragSnapshotRef.current;
+          const preSnap = preDragSceneRef.current;
+          const affectedIds = new Set<string>();
+          if (rootId) affectedIds.add(rootId);
+          if (snap) snap.descendants.forEach((d) => affectedIds.add(d.id));
+
+          if (affectedIds.size > 0) {
+            setHistory((h) => {
+              const nextPresent = h.present.map((item) => {
+                if (!affectedIds.has(item.id)) return item;
+                const grp = meshMapRef.current.get(item.id);
+                if (!grp) return item;
+                return {
+                  ...item,
+                  position: [round2(grp.position.x), round2(grp.position.y), round2(grp.position.z)] as [number, number, number],
+                  rotationY: round2((grp.rotation.y * 180) / Math.PI),
+                  scale: [
+                    Math.max(0.1, round2(grp.scale.x)),
+                    Math.max(0.1, round2(grp.scale.y)),
+                    Math.max(0.1, round2(grp.scale.z)),
+                  ] as [number, number, number],
+                };
+              });
+              return {
+                past: [...h.past.slice(-(MAX_HISTORY - 1)), preSnap ?? cloneScene(h.present)],
+                present: nextPresent,
+                future: [],
+              };
+            });
+            setDirty(true);
+          }
+        }
+        dragSnapshotRef.current = null;
+        preDragSceneRef.current = null;
       }
     });
 
-    // Raycaster for picking 3D parts (Edit mode)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downX = 0;
@@ -762,10 +838,12 @@ export default function Machine3DStudio({
 
     const onPointerUp = (e: PointerEvent) => {
       if (isDraggingGizmoRef.current) return;
+      if (performance.now() - lastGizmoEndRef.current < 180) return;
       if (simConfigRef.current.studioMode !== "edit") return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
@@ -790,13 +868,46 @@ export default function Machine3DStudio({
 
     const resizeObserver = new ResizeObserver(() => {
       if (!container) return;
-      const w = Math.max(100, container.clientWidth);
-      const h = Math.max(100, container.clientHeight);
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w < 10 || h < 10) return;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     });
     resizeObserver.observe(container);
+
+    const resetAllSensorsOff = () => {
+      for (const item of objectsRef.current) {
+        if (!SENSOR_TYPES.has(item.type)) continue;
+        const grp = meshMapRef.current.get(item.id);
+        if (grp) {
+          const beamMat = grp.userData.sensorBeamMat as THREE.MeshBasicMaterial | undefined;
+          const ledMat = grp.userData.sensorLedMat as THREE.MeshBasicMaterial | undefined;
+          if (item.type === "sensor_post") {
+            if (beamMat) beamMat.color.setHex(0xff3b30);
+            if (ledMat) ledMat.color.setHex(0x6b7280);
+          } else {
+            if (beamMat) beamMat.color.setHex(0x38bdf8);
+            if (ledMat) ledMat.color.setHex(0x926218);
+          }
+        }
+        if (sensorStateRef.current.get(item.id)) {
+          sensorStateRef.current.set(item.id, false);
+          if (item.bindTag) pushTagToCore(item.bindTag, false, true);
+        }
+      }
+    };
+
+    const restoreSavedTransforms = () => {
+      for (const item of objectsRef.current) {
+        const grp = meshMapRef.current.get(item.id);
+        if (!grp) continue;
+        grp.position.set(item.position[0], item.position[1], item.position[2]);
+        grp.rotation.y = (item.rotationY * Math.PI) / 180;
+        grp.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+      }
+    };
 
     const clearAllWorkpieces = () => {
       const root = workpieceRootRef.current;
@@ -806,12 +917,19 @@ export default function Machine3DStudio({
         }
       }
       workpiecesRef.current = [];
+      resetAllSensorsOff();
+      prevRuleMatchRef.current.clear();
+      simTimeRef.current = 0;
+      restoreSavedTransforms();
       simCountersRef.current = {
         spawned: 0,
         marked: 0,
         done: 0,
         oobCount: 0,
         phase: simConfigRef.current.studioMode === "edit" ? "EDIT IDLE" : "READY",
+        driveWarning: null,
+        activeSensors: [],
+        firedRuleIds: [],
       };
       setSimStats({ ...simCountersRef.current });
     };
@@ -828,6 +946,7 @@ export default function Machine3DStudio({
       const cfg = simConfigRef.current;
       const liveTags = tagsRef.current;
       const tagMap = new Map(liveTags.map((t) => [t.id, t.value]));
+      const tagMetaMap = new Map(liveTags.map((t) => [t.id, t]));
       const sysRun = Boolean(tagMap.get("SYS.RUN_CMD"));
       const globalSpeed = Number(tagMap.get("CONV.SPEED_HZ") ?? 30);
       const globalOverheat = Boolean(tagMap.get("ALM.OVERHEAT"));
@@ -837,12 +956,11 @@ export default function Machine3DStudio({
         clearAllWorkpieces();
       }
 
-      const convItem = objectsRef.current.find((o) => o.type === "conveyor") ?? null;
+      const convItem = objectsRef.current.find((o) => CONVEYOR_TYPES.has(o.type)) ?? null;
       const laserItem = objectsRef.current.find((o) => o.type === "laser_head") ?? null;
       const convGrp = convItem ? meshMapRef.current.get(convItem.id) ?? null : null;
       const laserGrp = laserItem ? meshMapRef.current.get(laserItem.id) ?? null : null;
 
-      /* Helper to reset laser gantry smoothly to home when idle */
       const parkLaserHome = () => {
         if (!laserGrp) return;
         const cx = laserGrp.userData.laserCarriageX as THREE.Group | undefined;
@@ -856,35 +974,189 @@ export default function Machine3DStudio({
       };
 
       if (cfg.studioMode === "edit") {
-        // Complete standstill in EDIT mode so user can build cleanly
         parkLaserHome();
         if (workpiecesRef.current.length > 0) {
           clearAllWorkpieces();
         }
-        orbit.update();
-        renderer.render(scene, camera);
+        if (visibleRef.current) {
+          orbit.update();
+          renderer.render(scene, camera);
+        }
         return;
       }
 
-      /* SIMULATE MODE */
-      let beltStoppedForMark = false;
-      let activePhase = cfg.simPlaying ? "RUNNING" : "PAUSED";
+      /* Keep world matrices synced even when tab is hidden in background */
+      if (!visibleRef.current) {
+        scene.updateMatrixWorld();
+      }
+
+      if (cfg.simPlaying) {
+        simTimeRef.current += dt;
+      }
+
+      /* ================================================================
+         STEP A: Evaluate Visual Logic Rules & User Loop Script
+         ================================================================ */
+      const overrides: LogicOverrides = {
+        haltBelt: false,
+        pusherExtend: false,
+        stopperRaise: false,
+        laserForceEnable: null,
+      };
+      const firedRuleIds: string[] = [];
+
+      const resolveSourceValue = (sourceId: string) => {
+        if (sourceId === "SIM.SPAWNED") return simCountersRef.current.spawned;
+        if (sourceId === "SIM.MARKED") return simCountersRef.current.marked;
+        if (sourceId === "SIM.DONE") return simCountersRef.current.done;
+        if (sourceId === "SIM.OOB") return simCountersRef.current.oobCount;
+        // Prefer instant local sensor cache if a 3D sensor is bound to this tag
+        for (const sItem of objectsRef.current) {
+          if (SENSOR_TYPES.has(sItem.type) && sItem.bindTag === sourceId) {
+            return sensorStateRef.current.get(sItem.id) ?? Boolean(tagMap.get(sourceId));
+          }
+        }
+        return tagMap.get(sourceId);
+      };
+
+      for (const rule of rulesRef.current) {
+        if (!rule.enabled) {
+          prevRuleMatchRef.current.set(rule.id, false);
+          continue;
+        }
+        const actualVal = resolveSourceValue(rule.whenSource);
+        const matched = evaluateCondition(actualVal, rule.whenOp, rule.whenValue);
+        const wasMatched = prevRuleMatchRef.current.get(rule.id) ?? false;
+        const risingEdge = matched && !wasMatched;
+        prevRuleMatchRef.current.set(rule.id, matched);
+
+        if (matched) {
+          firedRuleIds.push(rule.id);
+          if (rule.doAction === "pusher_push") overrides.pusherExtend = true;
+          else if (rule.doAction === "stopper_block") overrides.stopperRaise = true;
+          else if (rule.doAction === "belt_halt") overrides.haltBelt = true;
+          else if (rule.doAction === "laser_arm") overrides.laserForceEnable = true;
+          else if (risingEdge) {
+            if (rule.doAction === "set_tag" && rule.doTagId) {
+              const targetMeta = tagMetaMap.get(rule.doTagId);
+              const typed = parseTypedValue(rule.doTagValue, targetMeta?.data_type ?? "BOOL");
+              pushTagToCore(rule.doTagId, typed, true);
+              tagMap.set(rule.doTagId, typed);
+            } else if (rule.doAction === "sim_pause" && cfg.simPlaying) {
+              setSimPlaying(false);
+              onLogRef.current("alm", `LOGIC RULE [${rule.name}]: Simulation paused.`);
+            } else if (rule.doAction === "sim_spawn") {
+              pendingManualSpawnRef.current += 1;
+            }
+          }
+        }
+      }
+
+      /* Run Custom JS Loop Script (if enabled) */
+      if (cfg.simPlaying && scriptLoopRef.current && compiledScriptRef.current) {
+        const scriptApi: LogicScriptApi = {
+          time: simTimeRef.current,
+          dt,
+          getTag: (id) => resolveSourceValue(id),
+          setTag: (id, val) => {
+            pushTagToCore(id, val);
+            tagMap.set(id, val);
+          },
+          setPusher: (ext) => {
+            if (ext) overrides.pusherExtend = true;
+          },
+          setStopper: (raise) => {
+            if (raise) overrides.stopperRaise = true;
+          },
+          haltBelt: (halt) => {
+            if (halt) overrides.haltBelt = true;
+          },
+          setLaserArm: (en) => {
+            overrides.laserForceEnable = en;
+          },
+          spawnPart: () => {
+            pendingManualSpawnRef.current += 1;
+          },
+          pauseSim: () => {
+            setSimPlaying(false);
+          },
+          setPartTransform: (nameOrId, pos, rotYDeg) => {
+            const q = nameOrId.toLowerCase();
+            const found = objectsRef.current.find(
+              (o) => o.id === nameOrId || o.name.toLowerCase().includes(q)
+            );
+            if (!found) return;
+            const grp = meshMapRef.current.get(found.id);
+            if (!grp) return;
+            if (pos) grp.position.set(pos[0], pos[1], pos[2]);
+            if (typeof rotYDeg === "number") grp.rotation.y = (rotYDeg * Math.PI) / 180;
+          },
+          addPart: (type, name, pos, scale) => {
+            addPartFromScriptRef.current(type, name, pos, scale);
+          },
+          log: (msg) => onLogRef.current("info", `[SCRIPT] ${msg}`),
+        };
+        try {
+          compiledScriptRef.current(scriptApi);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setScriptError(msg);
+          setScriptLoopEnabled(false);
+          onLogRef.current("alm", `SCRIPT RUNTIME ERROR: ${msg}`);
+        }
+      }
+
+      /* ================================================================
+         STEP B: Strict Physics Mechanical Coupling Check
+         ================================================================ */
+      let driveWarning: string | null = null;
+      let beltPowered = true;
+      if (convItem && cfg.strictPhysics) {
+        const hasMotor = Boolean(
+          convItem.driveMotorId &&
+            objectsRef.current.some(
+              (o) => o.id === convItem.driveMotorId && MOTOR_TYPES.has(o.type)
+            )
+        );
+        const hasCoupling = Boolean(
+          convItem.driveCouplingId &&
+            objectsRef.current.some(
+              (o) => o.id === convItem.driveCouplingId && COUPLING_TYPES.has(o.type)
+            )
+        );
+        if (!hasMotor) {
+          beltPowered = false;
+          driveWarning = "NO MOTOR LINKED TO CONVEYOR";
+        } else if (!hasCoupling) {
+          beltPowered = false;
+          driveWarning = "NO PULLEY/BELT COUPLING LINKED";
+        }
+      }
+
+      let beltStoppedForMark = overrides.haltBelt || overrides.stopperRaise;
+      let activePhase = !beltPowered
+        ? "NO MECHANICAL DRIVE"
+        : overrides.haltBelt
+        ? "HALTED BY LOGIC"
+        : cfg.simPlaying
+        ? "RUNNING"
+        : "PAUSED";
       let laserFiredThisFrame = false;
 
       if (convItem && convGrp) {
         const beltLen = Math.max(1.2, convItem.scale[0]);
         const halfLen = beltLen / 2;
-        const entryU = -halfLen + 0.22;
-        const exitU = halfLen - 0.16;
+        const spawnWidthM = cfg.wpWidthMm / 1000;
+        const entryU = -halfLen + spawnWidthM / 2 + 0.08;
+        const exitU = halfLen - spawnWidthM / 2 - 0.08;
         const convRotRad = (convItem.rotationY * Math.PI) / 180;
         const convPos = new THREE.Vector3(convItem.position[0], convItem.position[1], convItem.position[2]);
         const beltTopY = convItem.position[1] + 0.785 * convItem.scale[1];
 
         const boundConvVal = convItem.bindTag ? tagMap.get(convItem.bindTag) : undefined;
         const convHz = typeof boundConvVal === "number" ? boundConvVal : globalSpeed;
-        const beltSpeedMps = Math.max(0.05, convHz * 0.025);
+        const beltSpeedMps = beltPowered ? Math.max(0.04, convHz * 0.025) : 0;
 
-        // Compute Laser station position along conveyor axis (u)
         let laserStationU = 0;
         if (laserItem) {
           const relLaser = new THREE.Vector3(
@@ -895,30 +1167,36 @@ export default function Machine3DStudio({
           laserStationU = relLaser.x;
         }
 
-        // Handle Manual Spawn (+ Spawn 1) or Auto Batch Spawner
         const minExistingU =
           workpiecesRef.current.length > 0
-            ? Math.min(...workpiecesRef.current.map((w) => w.u))
+            ? Math.min(...workpiecesRef.current.map((w) => w.u - w.widthM / 2))
             : Infinity;
-        const entryClear = minExistingU > entryU + 0.62;
+        const entryClear = minExistingU > entryU + spawnWidthM / 2 + 0.28;
 
         const wantManual = pendingManualSpawnRef.current > 0;
         const wantAuto =
           cfg.simPlaying &&
+          beltPowered &&
+          !overrides.haltBelt &&
           simCountersRef.current.spawned < cfg.targetQty &&
           entryClear;
 
         if ((wantManual || wantAuto) && workpieceRootRef.current) {
           if (wantManual) pendingManualSpawnRef.current -= 1;
-          const wp = createWorkpiece(wpIdCounterRef.current++);
+          const wp = createWorkpiece(
+            wpIdCounterRef.current++,
+            cfg.wpMaterial,
+            cfg.wpWidthMm,
+            cfg.wpHeightMm,
+            cfg.wpDepthMm
+          );
           wp.u = entryU;
           workpieceRootRef.current.add(wp.mesh);
           workpiecesRef.current.push(wp);
           simCountersRef.current.spawned += 1;
         }
 
-        // Check if any workpiece is currently in Stop-and-Mark state
-        if (cfg.simPlaying && cfg.laserMode === "stop_mark") {
+        if (cfg.simPlaying && beltPowered && cfg.laserMode === "stop_mark") {
           for (const wp of workpiecesRef.current) {
             if (wp.state === "marking") {
               beltStoppedForMark = true;
@@ -928,18 +1206,26 @@ export default function Machine3DStudio({
         }
 
         const laserTagAllowed =
-          !cfg.gateByTag ||
-          !laserItem?.bindTag ||
-          Boolean(tagMap.get(laserItem.bindTag));
+          overrides.laserForceEnable !== null
+            ? overrides.laserForceEnable
+            : !cfg.gateByTag ||
+              !laserItem?.bindTag ||
+              Boolean(tagMap.get(laserItem.bindTag));
 
-        // Update all active workpieces
+        const ordered = [...workpiecesRef.current].sort((a, b) => b.u - a.u);
         const finishedIds = new Set<number>();
 
-        for (const wp of workpiecesRef.current) {
-          if (cfg.simPlaying) {
+        for (let idx = 0; idx < ordered.length; idx++) {
+          const wp = ordered[idx];
+          const ahead = idx > 0 ? ordered[idx - 1] : null;
+          const maxAllowedU = ahead
+            ? ahead.u - (ahead.widthM / 2 + wp.widthM / 2 + 0.05)
+            : exitU;
+
+          if (cfg.simPlaying && beltPowered) {
             if (wp.state === "travel_in") {
               if (!beltStoppedForMark) {
-                wp.u += beltSpeedMps * dt;
+                wp.u = Math.min(maxAllowedU, wp.u + beltSpeedMps * dt);
               }
               const triggerU =
                 cfg.laserMode === "stop_mark"
@@ -947,7 +1233,7 @@ export default function Machine3DStudio({
                   : laserStationU - 0.34;
               if (laserItem && wp.u >= triggerU) {
                 if (cfg.laserMode === "stop_mark") {
-                  wp.u = laserStationU;
+                  wp.u = Math.min(maxAllowedU, laserStationU);
                   beltStoppedForMark = true;
                 }
                 wp.state = "marking";
@@ -956,8 +1242,8 @@ export default function Machine3DStudio({
                 wp.lastPy = null;
               }
             } else if (wp.state === "marking") {
-              if (cfg.laserMode === "fly_track") {
-                wp.u += beltSpeedMps * dt;
+              if (cfg.laserMode === "fly_track" && !overrides.haltBelt) {
+                wp.u = Math.min(maxAllowedU, wp.u + beltSpeedMps * dt);
               }
               if (laserTagAllowed && cfg.activePathMm.length > 0) {
                 activePhase =
@@ -966,16 +1252,14 @@ export default function Machine3DStudio({
                     : "FLY-TRACKING LASER";
                 wp.markProgress = Math.min(1, wp.markProgress + dt * 0.52);
 
-                // World position of box top center
-                const boxWorldCenter = new THREE.Vector3(wp.u, beltTopY + BOX_HEIGHT_M, 0)
+                const boxWorldCenter = new THREE.Vector3(wp.u, beltTopY + wp.heightM, 0)
                   .applyAxisAngle(Y_AXIS, convRotRad)
                   .add(convPos);
 
-                // Target pattern point in meters (box local X = along belt, Z = across belt)
                 const sample = samplePathAt(cfg.activePathMm, wp.markProgress);
                 const targetWorld = new THREE.Vector3(
                   wp.u + sample.x / 1000,
-                  beltTopY + BOX_HEIGHT_M,
+                  beltTopY + wp.heightM,
                   sample.y / 1000
                 )
                   .applyAxisAngle(Y_AXIS, convRotRad)
@@ -1011,7 +1295,6 @@ export default function Machine3DStudio({
 
                   laserFiredThisFrame = true;
 
-                  // Convert actual clamped gantry laser spot back to world -> box top canvas!
                   const actualWorldHit = laserGrp.localToWorld(
                     new THREE.Vector3(clampedX, hitLocalY, clampedZ)
                   );
@@ -1020,8 +1303,8 @@ export default function Machine3DStudio({
                     .sub(boxWorldCenter)
                     .applyAxisAngle(Y_AXIS, -convRotRad);
 
-                  const px = ((relToBox.x / BOX_SIZE_M) + 0.5) * 256;
-                  const py = ((relToBox.z / BOX_SIZE_M) + 0.5) * 256;
+                  const px = ((relToBox.x / wp.widthM) + 0.5) * 256;
+                  const py = ((relToBox.z / wp.depthM) + 0.5) * 256;
                   const insideBox = px >= 2 && px <= 254 && py >= 2 && py <= 254;
 
                   if (sample.firing) {
@@ -1033,8 +1316,14 @@ export default function Machine3DStudio({
                       wp.lastPx = null;
                       wp.lastPy = null;
                     } else {
-                      wp.ctx.strokeStyle = "#1c120b";
-                      wp.ctx.fillStyle = "#1c120b";
+                      const burnHex =
+                        wp.material === "steel"
+                          ? "#e6edf3"
+                          : wp.material === "aluminum"
+                          ? "#1f2937"
+                          : "#1c120b";
+                      wp.ctx.strokeStyle = burnHex;
+                      wp.ctx.fillStyle = burnHex;
                       wp.ctx.lineWidth = 4;
                       wp.ctx.lineCap = "round";
                       if (wp.lastPx !== null && wp.lastPy !== null) {
@@ -1070,33 +1359,36 @@ export default function Machine3DStudio({
                   wp.state = "travel_out";
                 }
               }
-            } else {
-              // travel_out
+            } else if (wp.state === "travel_out") {
               if (!beltStoppedForMark) {
-                wp.u += beltSpeedMps * dt;
+                wp.u = Math.min(maxAllowedU, wp.u + beltSpeedMps * dt);
               }
+              if (wp.u >= exitU - 0.005) {
+                if (cfg.endBehavior === "despawn") {
+                  finishedIds.add(wp.id);
+                } else {
+                  wp.state = "held";
+                  simCountersRef.current.done += 1;
+                }
+              }
+            } else if (wp.state === "held" && cfg.endBehavior === "despawn") {
+              finishedIds.add(wp.id);
             }
           }
 
-          // Update workpiece 3D mesh transform
-          const wpWorldPos = new THREE.Vector3(wp.u, beltTopY + BOX_HEIGHT_M / 2, 0)
+          const wpWorldPos = new THREE.Vector3(wp.u, beltTopY + wp.heightM / 2, 0)
             .applyAxisAngle(Y_AXIS, convRotRad)
             .add(convPos);
           wp.mesh.position.copy(wpWorldPos);
           wp.mesh.rotation.y = convRotRad;
-
-          if (wp.u >= exitU) {
-            finishedIds.add(wp.id);
-          }
         }
 
-        // Remove completed workpieces
         if (finishedIds.size > 0 && workpieceRootRef.current) {
           const remaining: ActiveWorkpiece[] = [];
           for (const wp of workpiecesRef.current) {
             if (finishedIds.has(wp.id)) {
               disposeWorkpiece(wp, workpieceRootRef.current);
-              simCountersRef.current.done += 1;
+              if (wp.state !== "held") simCountersRef.current.done += 1;
             } else {
               remaining.push(wp);
             }
@@ -1104,8 +1396,10 @@ export default function Machine3DStudio({
           workpiecesRef.current = remaining;
         }
 
-        // Scroll conveyor belt slats only when running and not halted for Stop-and-Mark
-        const beltMoving = cfg.simPlaying && !beltStoppedForMark && workpiecesRef.current.length > 0;
+        const anyMovingBox = workpiecesRef.current.some((w) => w.state !== "held");
+        const beltMoving =
+          cfg.simPlaying && beltPowered && !beltStoppedForMark && anyMovingBox;
+
         const slats = convGrp.userData.beltSlatGroup as THREE.Group | undefined;
         if (slats && beltMoving) {
           const slatDelta = (beltSpeedMps / beltLen) * dt;
@@ -1114,13 +1408,22 @@ export default function Machine3DStudio({
             if (slat.position.x > 0.48) slat.position.x -= 0.96;
           }
         }
+        const rollers = convGrp.userData.rollerGroup as THREE.Group | undefined;
+        if (rollers && beltMoving) {
+          for (const r of rollers.children) {
+            r.rotation.z -= beltSpeedMps * dt * 8;
+          }
+        }
 
         if (
           cfg.simPlaying &&
+          beltPowered &&
+          !overrides.haltBelt &&
           simCountersRef.current.spawned >= cfg.targetQty &&
-          workpiecesRef.current.length === 0
+          !anyMovingBox
         ) {
-          activePhase = "BATCH COMPLETE";
+          activePhase =
+            workpiecesRef.current.length > 0 ? "HELD AT EXIT" : "BATCH COMPLETE";
         }
       }
 
@@ -1128,13 +1431,78 @@ export default function Machine3DStudio({
         parkLaserHome();
       }
 
-      // Animate auxiliary equipment (Motor, Vision LED, Pusher, Control Cabinet)
+      /* ================================================================
+         STEP C: Bi-directional 3D Sensor Detection -> Push Tags to Core
+         ================================================================ */
+      const activeSensorLabels: string[] = [];
+      for (const item of objectsRef.current) {
+        if (!SENSOR_TYPES.has(item.type)) continue;
+        const sGrp = meshMapRef.current.get(item.id);
+        if (!sGrp) continue;
+        sGrp.updateMatrixWorld();
+
+        let detected = false;
+        for (const wp of workpiecesRef.current) {
+          if (item.type === "inductive_sensor" && !wp.isMetal) continue;
+
+          const localWp = sGrp.worldToLocal(wp.mesh.position.clone());
+          if (item.type === "sensor_post") {
+            const inX = Math.abs(localWp.x) <= wp.widthM / 2 + 0.04;
+            const inZ = localWp.z <= 0.02 + wp.depthM / 2 && localWp.z >= -1.05 - wp.depthM / 2;
+            const inY = Math.abs(localWp.y - 0.88) <= wp.heightM / 2 + 0.22;
+            if (inX && inZ && inY) {
+              detected = true;
+              break;
+            }
+          } else {
+            const inX = Math.abs(localWp.x) <= wp.widthM / 2 + 0.06;
+            const inZ = localWp.z <= 0.05 && localWp.z >= -0.68 - wp.depthM / 2;
+            const inY = Math.abs(localWp.y - 0.12) <= wp.heightM / 2 + 0.25;
+            if (inX && inZ && inY) {
+              detected = true;
+              break;
+            }
+          }
+        }
+
+        const beamMat = sGrp.userData.sensorBeamMat as THREE.MeshBasicMaterial | undefined;
+        const ledMat = sGrp.userData.sensorLedMat as THREE.MeshBasicMaterial | undefined;
+        if (item.type === "sensor_post") {
+          if (beamMat) beamMat.color.setHex(detected ? 0x22c55e : 0xff3b30);
+          if (ledMat) ledMat.color.setHex(detected ? 0x22c55e : 0x6b7280);
+        } else {
+          if (beamMat) beamMat.color.setHex(detected ? 0x22c55e : 0x38bdf8);
+          if (ledMat) ledMat.color.setHex(detected ? 0x22c55e : 0x926218);
+        }
+
+        if (detected) {
+          activeSensorLabels.push(item.bindTag || item.name);
+        }
+
+        const prevState = sensorStateRef.current.get(item.id) ?? false;
+        if (detected !== prevState) {
+          sensorStateRef.current.set(item.id, detected);
+          if (item.bindTag) {
+            pushTagToCore(item.bindTag, detected, true);
+          }
+        }
+      }
+
+      /* ================================================================
+         STEP D: Animate Auxiliary Equipment (including Logic Overrides)
+         ================================================================ */
+      const activeMotion =
+        cfg.simPlaying &&
+        beltPowered &&
+        !beltStoppedForMark &&
+        workpiecesRef.current.some((w) => w.state !== "held");
+
       for (const item of objectsRef.current) {
         const grp = meshMapRef.current.get(item.id);
         if (!grp) continue;
         const boundVal = item.bindTag ? tagMap.get(item.bindTag) : undefined;
 
-        if (item.type === "motor") {
+        if (item.type === "motor" || item.type === "servo_motor") {
           const temp = typeof boundVal === "number" ? boundVal : Number(tagMap.get("MOTOR.TEMP_C") ?? 30);
           const bodyMat = grp.userData.motorBodyMat as THREE.MeshStandardMaterial | undefined;
           if (bodyMat) {
@@ -1143,14 +1511,34 @@ export default function Machine3DStudio({
             else bodyMat.emissive.setHex(0x000000);
           }
           const fan = grp.userData.motorFan as THREE.Group | undefined;
-          if (fan && cfg.simPlaying && !beltStoppedForMark && workpiecesRef.current.length > 0) {
+          if (fan && activeMotion) {
             fan.rotation.x += dt * globalSpeed * 0.35;
+          }
+        } else if (item.type === "stepper_motor") {
+          const shaft = grp.userData.motorFan as THREE.Object3D | undefined;
+          if (shaft && activeMotion) {
+            shaft.rotation.z += dt * globalSpeed * 0.3;
+          }
+        } else if (item.type === "drive_belt") {
+          const pulleys = grp.userData.drivePulleys as THREE.Mesh[] | undefined;
+          if (pulleys && activeMotion) {
+            pulleys.forEach((p) => {
+              p.rotation.y += dt * globalSpeed * 0.25;
+            });
           }
         } else if (item.type === "pusher") {
           const piston = grp.userData.pistonGroup as THREE.Group | undefined;
           if (piston) {
-            const targetZ = Boolean(boundVal) ? 0.36 : 0.0;
+            const shouldExtend = overrides.pusherExtend || Boolean(boundVal);
+            const targetZ = shouldExtend ? 0.36 : 0.0;
             piston.position.z += (targetZ - piston.position.z) * Math.min(1, dt * 12);
+          }
+        } else if (item.type === "stopper") {
+          const plate = grp.userData.stopperPlate as THREE.Mesh | undefined;
+          if (plate) {
+            const shouldRaise = overrides.stopperRaise || beltStoppedForMark || !Boolean(boundVal);
+            const targetY = shouldRaise ? 0.26 : 0.1;
+            plate.position.y += (targetY - plate.position.y) * Math.min(1, dt * 14);
           }
         } else if (item.type === "vision_arch") {
           const ledMat = grp.userData.visionLedMat as THREE.MeshStandardMaterial | undefined;
@@ -1168,13 +1556,19 @@ export default function Machine3DStudio({
       }
 
       simCountersRef.current.phase = activePhase;
-      if (now - lastUiSync > 120) {
+      simCountersRef.current.driveWarning = driveWarning;
+      simCountersRef.current.activeSensors = activeSensorLabels;
+      simCountersRef.current.firedRuleIds = firedRuleIds;
+
+      if (visibleRef.current && now - lastUiSync > 120) {
         lastUiSync = now;
         setSimStats({ ...simCountersRef.current });
       }
 
-      orbit.update();
-      renderer.render(scene, camera);
+      if (visibleRef.current) {
+        orbit.update();
+        renderer.render(scene, camera);
+      }
     };
 
     animId = requestAnimationFrame(animate);
@@ -1190,9 +1584,9 @@ export default function Machine3DStudio({
       renderer.dispose();
       meshMapRef.current.clear();
     };
-  }, []);
+  }, [pushTagToCore]);
 
-  /* Sync Viewport Background & Grid with Light / Dark Theme */
+  /* Sync Viewport Background & Grid */
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -1236,13 +1630,60 @@ export default function Machine3DStudio({
         scene.add(grp);
         map.set(item.id, grp);
       }
-      if (!isDraggingGizmoRef.current || transform?.object !== grp) {
+      if (!isDraggingGizmoRef.current) {
         grp.position.set(item.position[0], item.position[1], item.position[2]);
         grp.rotation.y = (item.rotationY * Math.PI) / 180;
         grp.scale.set(item.scale[0], item.scale[1], item.scale[2]);
       }
     }
   }, [objects]);
+
+  /* Draw Mate Links & Drive Coupling Links in EDIT Mode */
+  useEffect(() => {
+    const linkGroup = mateLinesRef.current;
+    if (!linkGroup) return;
+
+    while (linkGroup.children.length > 0) {
+      const child = linkGroup.children[0] as THREE.Line;
+      linkGroup.remove(child);
+      child.geometry.dispose();
+      (child.material as THREE.Material).dispose();
+    }
+
+    if (studioMode !== "edit" || !selectedId) return;
+    const sel = objects.find((o) => o.id === selectedId);
+    if (!sel) return;
+
+    const addLinkLine = (a: [number, number, number], b: [number, number, number], hex: number, yOff = 0.35) => {
+      const pts = [
+        new THREE.Vector3(a[0], a[1] + yOff, a[2]),
+        new THREE.Vector3(b[0], b[1] + yOff, b[2]),
+      ];
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = new THREE.LineBasicMaterial({ color: hex });
+      linkGroup.add(new THREE.Line(geo, mat));
+    };
+
+    if (sel.parentId) {
+      const parent = objects.find((o) => o.id === sel.parentId);
+      if (parent) addLinkLine(sel.position, parent.position, 0xf59e0b);
+    }
+    for (const child of objects) {
+      if (child.parentId === sel.id) {
+        addLinkLine(sel.position, child.position, 0x38bdf8);
+      }
+    }
+    if (CONVEYOR_TYPES.has(sel.type)) {
+      const m = sel.driveMotorId ? objects.find((o) => o.id === sel.driveMotorId) : null;
+      const c = sel.driveCouplingId ? objects.find((o) => o.id === sel.driveCouplingId) : null;
+      if (m && c) {
+        addLinkLine(m.position, c.position, 0x22c55e, 0.55);
+        addLinkLine(c.position, sel.position, 0x22c55e, 0.55);
+      } else if (m) {
+        addLinkLine(m.position, sel.position, 0xef4444, 0.55);
+      }
+    }
+  }, [studioMode, selectedId, objects]);
 
   /* Attach Gizmo ONLY in EDIT mode */
   useEffect(() => {
@@ -1261,76 +1702,142 @@ export default function Machine3DStudio({
     }
   }, [studioMode, selectedId, objects]);
 
-  /* Gizmo Mode & Snap Settings */
+  /* Gizmo Mode & Snap */
   useEffect(() => {
     const transform = transformRef.current;
     if (!transform) return;
     transform.setMode(gizmoMode);
     transform.setTranslationSnap(snapEnabled ? 0.1 : null);
     transform.setRotationSnap(snapEnabled ? THREE.MathUtils.degToRad(15) : null);
-    transform.setScaleSnap(snapEnabled ? 0.1 : null);
+    transform.setScaleSnap(snapEnabled ? 0.05 : null);
   }, [gizmoMode, snapEnabled]);
 
-  /* Keyboard Shortcuts (Edit Mode Only) */
+  /* Keyboard Shortcuts (Only when 3D Studio is Visible & in EDIT Mode) */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (studioMode !== "edit") return;
+      if (!visible || studioMode !== "edit") return;
       const target = e.target as HTMLElement | null;
       if (target && ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
 
       const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && key === "y") {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
       if (key === "w") setGizmoMode("translate");
       else if (key === "e") setGizmoMode("rotate");
       else if (key === "r") setGizmoMode("scale");
       else if (e.key === "Delete" && selectedId) {
-        setObjects((prev) => prev.filter((o) => o.id !== selectedId));
-        setSelectedId(null);
-        setDirty(true);
+        deleteById(selectedId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [studioMode, selectedId]);
+  }, [visible, studioMode, selectedId, handleUndo, handleRedo]);
 
-  /* Mode Switching Handlers */
+  /* Run Script Once (Procedural Build / One-shot Action) */
+  const handleRunScriptOnce = () => {
+    const compiled = compileUserScript(scriptCode);
+    if (compiled.error || !compiled.fn) {
+      setScriptError(compiled.error ?? "Invalid script");
+      return;
+    }
+    setScriptError(null);
+    const tagMap = new Map(tagsRef.current.map((t) => [t.id, t.value]));
+    const api: LogicScriptApi = {
+      time: simTimeRef.current,
+      dt: 0.016,
+      getTag: (id) => tagMap.get(id),
+      setTag: (id, val) => pushTagToCore(id, val, true),
+      setPusher: () => {},
+      setStopper: () => {},
+      haltBelt: () => {},
+      setLaserArm: () => {},
+      spawnPart: () => {
+        pendingManualSpawnRef.current += 1;
+      },
+      pauseSim: () => setSimPlaying(false),
+      setPartTransform: (nameOrId, pos, rotYDeg) => {
+        const q = nameOrId.toLowerCase();
+        const found = objectsRef.current.find(
+          (o) => o.id === nameOrId || o.name.toLowerCase().includes(q)
+        );
+        if (!found) return;
+        commitObjects((prev) =>
+          prev.map((o) =>
+            o.id === found.id
+              ? {
+                  ...o,
+                  position: pos ? [round2(pos[0]), round2(pos[1]), round2(pos[2])] : o.position,
+                  rotationY: typeof rotYDeg === "number" ? round2(rotYDeg) : o.rotationY,
+                }
+              : o
+          )
+        );
+      },
+      addPart: (type, name, pos, scale) => addPartFromScript(type, name, pos, scale),
+      log: (msg) => onLog("info", `[SCRIPT] ${msg}`),
+    };
+    try {
+      compiled.fn(api);
+      onLog("ok", "Custom script executed once.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setScriptError(msg);
+      onLog("alm", `SCRIPT ERROR: ${msg}`);
+    }
+  };
+
+  /* Mode Switching */
   const enterEditMode = () => {
     setStudioMode("edit");
     setSimPlaying(false);
+    setShowLibrary(true);
     resetSimFlagRef.current = true;
-    onLog("info", "3D Studio switched to EDIT mode (Machine paused).");
+    onLog("info", "3D Studio switched to EDIT mode.");
   };
 
   const enterSimulateMode = () => {
     setStudioMode("simulate");
-    setInspectorTab("laser");
+    setShowLibrary(false);
     resetSimFlagRef.current = true;
     setSimPlaying(true);
-    onLog("ok", `3D SIMULATION STARTED: Target Batch = ${targetQty} pcs (${laserMode})`);
+    onLog(
+      "ok",
+      `3D SIM STARTED: ${targetQty}× ${wpMaterial.toUpperCase()} (${wpWidthMm}×${wpHeightMm}×${wpDepthMm}mm)`
+    );
   };
 
   const handleResetSim = () => {
     resetSimFlagRef.current = true;
     setSimPlaying(false);
-    onLog("info", "3D Simulation reset. All workpieces cleared.");
+    onLog("info", "3D Simulation reset.");
   };
 
   const handleSpawnOne = () => {
     if (studioMode !== "simulate") {
       setStudioMode("simulate");
-      setInspectorTab("laser");
+      setShowLibrary(false);
     }
     setSimPlaying(true);
     pendingManualSpawnRef.current += 1;
-    onLog("cmd", "3D SIM: Manual +1 workpiece spawned.");
+    onLog("cmd", `3D SIM: Manual +1 ${wpMaterial} workpiece spawned.`);
   };
 
-  /* 2D Interactive Laser Pattern Pad Handlers */
+  /* 2D Interactive Laser Pad */
   const padEventToMm = (e: ReactPointerEvent<SVGSVGElement>): { x: number; y: number } => {
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
-    const xMm = Math.max(-HALF_BOX_MM, Math.min(HALF_BOX_MM, (nx - 0.5) * BOX_SIZE_MM));
-    const yMm = Math.max(-HALF_BOX_MM, Math.min(HALF_BOX_MM, (ny - 0.5) * BOX_SIZE_MM));
+    const xMm = Math.max(-wpWidthMm / 2, Math.min(wpWidthMm / 2, (nx - 0.5) * wpWidthMm));
+    const yMm = Math.max(-wpDepthMm / 2, Math.min(wpDepthMm / 2, (ny - 0.5) * wpDepthMm));
     return { x: Math.round(xMm), y: Math.round(yMm) };
   };
 
@@ -1355,11 +1862,9 @@ export default function Machine3DStudio({
     });
   };
 
-  const onPadUp = () => {
-    setIsDrawingPad(false);
-  };
+  const onPadUp = () => setIsDrawingPad(false);
 
-  /* Builder Actions */
+  /* Builder Actions with Undo/Redo History */
   const addPart = (bp: PartBlueprint) => {
     if (studioMode !== "edit") enterEditMode();
     const id = `${bp.type}-${Date.now().toString(36).slice(-4)}`;
@@ -1372,12 +1877,14 @@ export default function Machine3DStudio({
       rotationY: 0,
       scale: [...bp.defaultScale],
       bindTag: bp.defaultTag,
+      parentId: null,
+      driveMotorId: null,
+      driveCouplingId: null,
     };
-    setObjects((prev) => [...prev, next]);
+    commitObjects((prev) => [...prev, next]);
     setSelectedId(id);
     setInspectorTab("object");
-    setDirty(true);
-    onLog("info", `3D PART ADDED: ${next.name} (${bp.type})`);
+    onLog("info", `3D PART ADDED: ${next.name}`);
   };
 
   const duplicateSelected = () => {
@@ -1390,23 +1897,55 @@ export default function Machine3DStudio({
       position: [round2(selectedObj.position[0] + 0.5), selectedObj.position[1], round2(selectedObj.position[2] + 0.5)],
       scale: [...selectedObj.scale],
     };
-    setObjects((prev) => [...prev, copy]);
+    commitObjects((prev) => [...prev, copy]);
     setSelectedId(id);
-    setDirty(true);
   };
 
-  const deleteSelected = () => {
-    if (!selectedObj) return;
-    setObjects((prev) => prev.filter((o) => o.id !== selectedObj.id));
+  const deleteById = (id: string) => {
+    const victim = objects.find((o) => o.id === id);
+    commitObjects((prev) =>
+      prev
+        .filter((o) => o.id !== id)
+        .map((o) => ({
+          ...o,
+          parentId: o.parentId === id ? null : o.parentId,
+          driveMotorId: o.driveMotorId === id ? null : o.driveMotorId,
+          driveCouplingId: o.driveCouplingId === id ? null : o.driveCouplingId,
+        }))
+    );
     setSelectedId(null);
-    setDirty(true);
-    onLog("cmd", `3D PART REMOVED: ${selectedObj.name}`);
+    if (victim) onLog("cmd", `3D PART REMOVED: ${victim.name}`);
   };
 
   const updateSelected = (patch: Partial<SceneObjectItem>) => {
     if (!selectedId) return;
-    setObjects((prev) => prev.map((o) => (o.id === selectedId ? { ...o, ...patch } : o)));
-    setDirty(true);
+    commitObjects((prev) => {
+      const target = prev.find((o) => o.id === selectedId);
+      if (!target) return prev;
+
+      const oldPos = new THREE.Vector3(...target.position);
+      const newPos = new THREE.Vector3(...(patch.position ?? target.position));
+      const oldRotY = target.rotationY;
+      const newRotY = patch.rotationY ?? target.rotationY;
+      const dRotDeg = newRotY - oldRotY;
+      const dRotRad = (dRotDeg * Math.PI) / 180;
+      const hasRigidMove = patch.position !== undefined || patch.rotationY !== undefined;
+      const descIds = hasRigidMove ? getDescendantIds(selectedId, prev) : new Set<string>();
+
+      return prev.map((o) => {
+        if (o.id === selectedId) return { ...o, ...patch };
+        if (descIds.has(o.id)) {
+          const rel = new THREE.Vector3(...o.position).sub(oldPos).applyAxisAngle(Y_AXIS, dRotRad);
+          const moved = newPos.clone().add(rel);
+          return {
+            ...o,
+            position: [round2(moved.x), round2(moved.y), round2(moved.z)],
+            rotationY: round2(o.rotationY + dRotDeg),
+          };
+        }
+        return o;
+      });
+    });
   };
 
   const setCameraPreset = (preset: "iso" | "top" | "front") => {
@@ -1439,38 +1978,53 @@ export default function Machine3DStudio({
   };
 
   const resetDefaultScene = async () => {
-    if (!window.confirm("รีเซ็ตผังเครื่องจักร 3D กลับเป็นค่าเริ่มต้นใช่ไหม?")) return;
+    if (
+      !window.confirm(
+        lang === "th"
+          ? "รีเซ็ตผัง 3D เป็นชุดเริ่มต้น (มีมอเตอร์ + พูลเลย์ + เซ็นเซอร์ครบ) ใช่ไหม?"
+          : "Reset 3D layout to default coupled station?"
+      )
+    )
+      return;
     try {
       const res = await fetch(`${apiBase}/api/scene/reset`, { method: "POST" });
       const data = await res.json();
       if (Array.isArray(data?.objects)) {
-        setObjects(data.objects);
+        commitObjects(() => data.objects, false);
         setSelectedId(data.objects[0]?.id ?? null);
         setDirty(false);
-        onLog("info", "3D layout reset to default Line01 station.");
+        onLog("info", "3D layout reset to default coupled station.");
       }
     } catch {
       onLog("alm", "Failed to reset 3D scene.");
     }
   };
 
-  /* Build SVG path string for the 2D Laser Pattern Pad (180x180) */
   const padSvgPath = useMemo(() => {
     const segs: string[] = [];
     activePathMm.forEach((p, idx) => {
-      const sx = ((p.x + HALF_BOX_MM) / BOX_SIZE_MM) * 180;
-      const sy = ((p.y + HALF_BOX_MM) / BOX_SIZE_MM) * 180;
+      const sx = ((p.x + wpWidthMm / 2) / wpWidthMm) * 180;
+      const sy = ((p.y + wpDepthMm / 2) / wpDepthMm) * 180;
       segs.push(`${idx === 0 || p.penUp ? "M" : "L"}${sx.toFixed(1)},${sy.toFixed(1)}`);
     });
     return segs.join(" ");
-  }, [activePathMm]);
+  }, [activePathMm, wpWidthMm, wpDepthMm]);
 
-  const targetDotX = ((laserOffsetX + HALF_BOX_MM) / BOX_SIZE_MM) * 180;
-  const targetDotY = ((laserOffsetY + HALF_BOX_MM) / BOX_SIZE_MM) * 180;
+  const targetDotX = ((laserOffsetX + wpWidthMm / 2) / wpWidthMm) * 180;
+  const targetDotY = ((laserOffsetY + wpDepthMm / 2) / wpDepthMm) * 180;
+
+  const isSelectedConveyor = Boolean(selectedObj && CONVEYOR_TYPES.has(selectedObj.type));
+  const selectedConveyorCoupled = Boolean(
+    isSelectedConveyor &&
+      selectedObj?.driveMotorId &&
+      selectedObj?.driveCouplingId &&
+      objects.some((o) => o.id === selectedObj.driveMotorId) &&
+      objects.some((o) => o.id === selectedObj.driveCouplingId)
+  );
 
   return (
     <div className="studio3d-shell">
-      {/* Row 1: Mode Switch (EDIT / SIMULATE) + Tools + Save */}
+      {/* Top 3D Bar */}
       <div className="subbar">
         <div className="subbar-group">
           <div className="mode-switch">
@@ -1478,13 +2032,13 @@ export default function Machine3DStudio({
               className={`eng-btn sm ${studioMode === "edit" ? "primary" : ""}`}
               onClick={enterEditMode}
             >
-              EDIT LAYOUT
+              {lang === "th" ? "แก้ไขผัง (EDIT)" : "EDIT LAYOUT"}
             </button>
             <button
               className={`eng-btn sm ${studioMode === "simulate" ? "run-active" : ""}`}
               onClick={enterSimulateMode}
             >
-              SIMULATE
+              {lang === "th" ? "จำลองทำงาน (SIM)" : "SIMULATE"}
             </button>
           </div>
 
@@ -1492,31 +2046,52 @@ export default function Machine3DStudio({
             <>
               <span style={{ color: "var(--border)" }}>|</span>
               <button
+                className="eng-btn sm"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                title={lang === "th" ? "ย้อนกลับ (Ctrl+Z)" : "Undo (Ctrl+Z)"}
+              >
+                ↶ {lang === "th" ? "ย้อนกลับ" : "Undo"}
+              </button>
+              <button
+                className="eng-btn sm"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                title={lang === "th" ? "เดินหน้า (Ctrl+Y)" : "Redo (Ctrl+Y)"}
+              >
+                ↷ {lang === "th" ? "เดินหน้า" : "Redo"}
+              </button>
+
+              <span style={{ color: "var(--border)" }}>|</span>
+              <button
+                className={`eng-btn sm ${showLibrary ? "primary" : ""}`}
+                onClick={() => setShowLibrary((v) => !v)}
+              >
+                {lang === "th" ? "คลังชิ้นส่วน" : "Parts"}
+              </button>
+              <button
                 className={`eng-btn sm ${gizmoMode === "translate" ? "primary" : ""}`}
                 onClick={() => setGizmoMode("translate")}
-                title="Move (W)"
               >
-                Move (W)
+                {lang === "th" ? "ย้าย (W)" : "Move (W)"}
               </button>
               <button
                 className={`eng-btn sm ${gizmoMode === "rotate" ? "primary" : ""}`}
                 onClick={() => setGizmoMode("rotate")}
-                title="Rotate (E)"
               >
-                Rotate (E)
+                {lang === "th" ? "หมุน (E)" : "Rotate (E)"}
               </button>
               <button
                 className={`eng-btn sm ${gizmoMode === "scale" ? "primary" : ""}`}
                 onClick={() => setGizmoMode("scale")}
-                title="Scale (R)"
               >
-                Scale (R)
+                {lang === "th" ? "ยืด-หด (R)" : "Stretch (R)"}
               </button>
               <button
                 className={`eng-btn sm ${snapEnabled ? "primary" : ""}`}
                 onClick={() => setSnapEnabled((s) => !s)}
               >
-                Snap 0.1m
+                Snap
               </button>
             </>
           ) : (
@@ -1526,7 +2101,7 @@ export default function Machine3DStudio({
                 className={`eng-btn sm ${simPlaying ? "stop-active" : "run-active"}`}
                 onClick={() => setSimPlaying((p) => !p)}
               >
-                {simPlaying ? "Pause Sim" : "Play Sim"}
+                {simPlaying ? (lang === "th" ? "หยุดชั่วคราว" : "Pause") : lang === "th" ? "เล่นต่อ" : "Play"}
               </button>
               <button className="eng-btn sm primary" onClick={handleSpawnOne}>
                 + Spawn 1
@@ -1535,31 +2110,24 @@ export default function Machine3DStudio({
                 Reset Sim
               </button>
               <span className="mono" style={{ fontSize: 11, color: "var(--text-secondary)", marginLeft: 4 }}>
-                BATCH:
+                QTY:
               </span>
               <input
                 className="eng-input mono"
                 type="number"
                 min={0}
                 max={99}
-                style={{ width: 52, height: 22, fontSize: 11 }}
+                style={{ width: 46, height: 22, fontSize: 11 }}
                 value={targetQty}
                 onChange={(e) => setTargetQty(Math.max(0, Math.min(99, Number(e.target.value) || 0)))}
-                title="Target Batch Quantity (0 = manual spawn only)"
               />
             </>
           )}
 
           <span style={{ color: "var(--border)" }}>|</span>
-          <button className="eng-btn sm" onClick={() => setCameraPreset("iso")}>
-            Iso
-          </button>
-          <button className="eng-btn sm" onClick={() => setCameraPreset("top")}>
-            Top
-          </button>
-          <button className="eng-btn sm" onClick={() => setCameraPreset("front")}>
-            Front
-          </button>
+          <button className="eng-btn sm" onClick={() => setCameraPreset("iso")}>Iso</button>
+          <button className="eng-btn sm" onClick={() => setCameraPreset("top")}>Top</button>
+          <button className="eng-btn sm" onClick={() => setCameraPreset("front")}>Front</button>
         </div>
 
         <div className="subbar-group">
@@ -1576,74 +2144,125 @@ export default function Machine3DStudio({
         </div>
       </div>
 
-      {/* Row 2: Parts Catalog (EDIT) OR Live Simulation Telemetry Strip (SIMULATE) */}
-      {studioMode === "edit" ? (
-        <div className="parts-strip">
-          <span className="parts-strip-label">ADD PART:</span>
-          {PART_CATALOG.map((bp) => (
-            <button
-              key={bp.type}
-              className="eng-btn sm"
-              onClick={() => addPart(bp)}
-              title={`Add ${bp.defaultName}`}
-            >
-              + {bp.label}
-            </button>
-          ))}
-        </div>
-      ) : (
+      {/* Simulation Telemetry & Live Sensor/Rule Strip */}
+      {studioMode === "simulate" && (
         <div className="parts-strip mono" style={{ justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 11 }}>
-            <span style={{ fontWeight: 700, color: "var(--accent)" }}>PHASE: {simStats.phase}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11, flexWrap: "wrap" }}>
+            <span
+              style={{
+                fontWeight: 700,
+                color: simStats.driveWarning ? "var(--status-alm)" : "var(--accent)",
+              }}
+            >
+              PHASE: {simStats.phase}
+            </span>
             <span>SPAWNED: {simStats.spawned}/{targetQty}</span>
             <span style={{ color: "var(--status-run)" }}>MARKED: {simStats.marked}</span>
             <span>DONE: {simStats.done}</span>
+            {simStats.activeSensors.length > 0 && (
+              <span className="sensor-live-pill">
+                SENSOR ON: {simStats.activeSensors.join(", ")}
+              </span>
+            )}
+            {simStats.firedRuleIds.length > 0 && (
+              <span className="rule-live-dot">
+                RULES ACTIVE: {simStats.firedRuleIds.length}
+              </span>
+            )}
             {simStats.oobCount > 0 && (
               <span style={{ color: "var(--status-alm)", fontWeight: 700 }}>
-                OUT-OF-BOUNDS: {simStats.oobCount}
+                OOB: {simStats.oobCount}
               </span>
             )}
           </div>
           <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
-            SPEED FOLLOWS CONV.SPEED_HZ | 2-AXIS LASER ACTIVE
+            BG-SIM READY | {wpMaterial.toUpperCase()}
           </span>
         </div>
       )}
 
-      {/* Main 3D Viewport + Docked Right Inspector */}
+      {/* Strict Physics Warning Banner */}
+      {studioMode === "simulate" && simStats.driveWarning && (
+        <div className="physics-warn-bar">
+          <span className="mono">
+            {lang === "th"
+              ? `ฟิสิกส์ล็อกการหมุน: ${simStats.driveWarning} — กลับไปโหมด EDIT แล้วเลือกสายพานเพื่อเชื่อมมอเตอร์ + ชุดพูลเลย์ส่งกำลัง (หรือกด Reset)`
+              : `STRICT PHYSICS HALT: ${simStats.driveWarning} — Link Motor + Pulley/Belt to Conveyor in EDIT mode.`}
+          </span>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button className="eng-btn sm primary" onClick={enterEditMode}>
+              {lang === "th" ? "ไปต่อชุดขับ" : "Fix in Edit"}
+            </button>
+            <button className="eng-btn sm" onClick={() => setStrictPhysics(false)}>
+              {lang === "th" ? "ข้ามฟิสิกส์" : "Bypass Physics"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main 3D Area */}
       <div className="studio3d-body">
+        {studioMode === "edit" && showLibrary && (
+          <AssetDrawer
+            theme={theme}
+            lang={lang}
+            onAddPart={addPart}
+            onClose={() => setShowLibrary(false)}
+          />
+        )}
+
         <div className="studio3d-viewport-wrap">
           <div ref={viewportRef} className="studio3d-viewport" />
+
+          {studioMode === "edit" && selectedObj && (
+            <div ref={liveDimRef} className="live-dim-hud mono">
+              {formatDimText(selectedObj.type, selectedObj.scale)}
+            </div>
+          )}
+
           <div className="viewport-hud mono">
             {studioMode === "edit"
-              ? `EDIT MODE | OBJECTS: ${objects.length} | W: MOVE | E: ROTATE | R: SCALE | DEL: REMOVE`
-              : `SIMULATE MODE | LASER: ${laserMode.toUpperCase()} | PATTERN: ${patternPreset.toUpperCase()} | OFFSET (${laserOffsetX}, ${laserOffsetY}) mm`}
+              ? `EDIT | CTRL+Z: UNDO | W: MOVE | E: ROTATE | R: STRETCH | DEL: REMOVE`
+              : `SIMULATE | STRICT PHYSICS: ${strictPhysics ? "ON" : "OFF"} | RULES: ${rules.filter((r) => r.enabled).length} | SCRIPT: ${scriptLoopEnabled ? "LOOP" : "OFF"}`}
           </div>
         </div>
 
-        <aside className="studio3d-inspector">
-          <div className="inspector-tabs">
+        <aside className="studio3d-inspector wide">
+          <div className="inspector-tabs cols-4">
             <button
               className={`inspector-tab-btn ${inspectorTab === "object" ? "active" : ""}`}
               onClick={() => setInspectorTab("object")}
             >
-              Object ({objects.length})
+              {lang === "th" ? "ชิ้นส่วน" : "Object"}
+            </button>
+            <button
+              className={`inspector-tab-btn ${inspectorTab === "workpiece" ? "active" : ""}`}
+              onClick={() => setInspectorTab("workpiece")}
+            >
+              {lang === "th" ? "ชิ้นงาน" : "Part"}
             </button>
             <button
               className={`inspector-tab-btn ${inspectorTab === "laser" ? "active" : ""}`}
               onClick={() => setInspectorTab("laser")}
             >
-              Laser &amp; Sim
+              {lang === "th" ? "เลเซอร์" : "Laser"}
+            </button>
+            <button
+              className={`inspector-tab-btn ${inspectorTab === "logic" ? "active" : ""}`}
+              onClick={() => setInspectorTab("logic")}
+            >
+              {lang === "th" ? "คำสั่ง" : "Logic"}
             </button>
           </div>
 
           <div className="pane-scroll" style={{ padding: 8 }}>
-            {inspectorTab === "object" ? (
+            {/* TAB 1: OBJECT INSPECTOR + MATE + MECHANICAL COUPLING */}
+            {inspectorTab === "object" && (
               <>
                 {selectedObj ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     <div className="form-field">
-                      <label>Part Name</label>
+                      <label>{lang === "th" ? "ชื่อชิ้นส่วน" : "Part Name"}</label>
                       <input
                         className="eng-input"
                         value={selectedObj.name}
@@ -1651,8 +2270,92 @@ export default function Machine3DStudio({
                       />
                     </div>
 
+                    {isSelectedConveyor && (
+                      <div className="coupling-box">
+                        <div className="coupling-head">
+                          <span>{lang === "th" ? "ระบบส่งกำลัง (Physics)" : "Mechanical Drive Link"}</span>
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 9,
+                              fontWeight: 700,
+                              color: selectedConveyorCoupled
+                                ? "var(--status-run)"
+                                : "var(--status-alm)",
+                            }}
+                          >
+                            {selectedConveyorCoupled ? "COUPLED OK" : "UNCOUPLED"}
+                          </span>
+                        </div>
+                        <div className="form-field">
+                          <label>{lang === "th" ? "1. มอเตอร์ต้นกำลัง (Motor)" : "1. Drive Motor"}</label>
+                          <select
+                            className="eng-select"
+                            value={selectedObj.driveMotorId ?? ""}
+                            onChange={(e) =>
+                              updateSelected({ driveMotorId: e.target.value || null })
+                            }
+                          >
+                            <option value="">
+                              {lang === "th" ? "-- ยังไม่ได้ต่อมอเตอร์ --" : "-- No Motor --"}
+                            </option>
+                            {motorParts.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="form-field">
+                          <label>{lang === "th" ? "2. สายพาน/พูลเลย์ส่งกำลัง" : "2. Drive Belt / Pulley"}</label>
+                          <select
+                            className="eng-select"
+                            value={selectedObj.driveCouplingId ?? ""}
+                            onChange={(e) =>
+                              updateSelected({ driveCouplingId: e.target.value || null })
+                            }
+                          >
+                            <option value="">
+                              {lang === "th" ? "-- ยังไม่ได้ต่อสายพานส่งกำลัง --" : "-- No Coupling --"}
+                            </option>
+                            {couplingParts.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="form-field">
-                      <label>Bind Live Tag</label>
+                      <label>{lang === "th" ? "ล็อกติดกับชิ้นหลัก (Mate Lock)" : "Mate / Lock To Parent"}</label>
+                      <select
+                        className="eng-select"
+                        value={selectedObj.parentId ?? ""}
+                        onChange={(e) => updateSelected({ parentId: e.target.value || null })}
+                      >
+                        <option value="">
+                          {lang === "th" ? "-- อิสระ (ไม่ล็อก) --" : "-- Independent (World) --"}
+                        </option>
+                        {validParents.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            ↳ {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="form-field">
+                      <label>
+                        {SENSOR_TYPES.has(selectedObj.type)
+                          ? lang === "th"
+                            ? "ยิงสัญญาณเข้า Tag (3D → Tag)"
+                            : "Output Sensor Tag (3D → Tag)"
+                          : lang === "th"
+                          ? "ผูกกับ Tag"
+                          : "Bind Live Tag"}
+                      </label>
                       <select
                         className="eng-select mono"
                         value={selectedObj.bindTag}
@@ -1676,7 +2379,6 @@ export default function Machine3DStudio({
                             className="eng-input mono"
                             type="number"
                             step="0.1"
-                            title={`Position ${axis}`}
                             value={selectedObj.position[idx]}
                             onChange={(e) => {
                               const next: [number, number, number] = [...selectedObj.position];
@@ -1689,7 +2391,16 @@ export default function Machine3DStudio({
                     </div>
 
                     <div className="form-field">
-                      <label>Scale / Size (X / Y / Z)</label>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <label>Scale (X / Y / Z)</label>
+                        <button
+                          className="eng-btn sm"
+                          style={{ height: 18, padding: "0 6px", fontSize: 9 }}
+                          onClick={() => setGizmoMode("scale")}
+                        >
+                          {lang === "th" ? "จับยืดด้วยเมาส์" : "Drag Scale"}
+                        </button>
+                      </div>
                       <div className="vec3-grid">
                         {(["X", "Y", "Z"] as const).map((axis, idx) => (
                           <input
@@ -1698,7 +2409,6 @@ export default function Machine3DStudio({
                             type="number"
                             step="0.1"
                             min="0.1"
-                            title={`Scale ${axis}`}
                             value={selectedObj.scale[idx]}
                             onChange={(e) => {
                               const next: [number, number, number] = [...selectedObj.scale];
@@ -1723,20 +2433,24 @@ export default function Machine3DStudio({
 
                     <div className="btn-pair">
                       <button className="eng-btn sm" onClick={duplicateSelected}>
-                        Duplicate
+                        {lang === "th" ? "คัดลอก" : "Duplicate"}
                       </button>
-                      <button className="eng-btn sm danger" onClick={deleteSelected}>
-                        Delete
+                      <button className="eng-btn sm danger" onClick={() => deleteById(selectedObj.id)}>
+                        {lang === "th" ? "ลบ" : "Delete"}
                       </button>
                     </div>
                   </div>
                 ) : (
                   <div style={{ color: "var(--text-muted)", fontSize: 11, padding: "6px 0" }}>
-                    คลิกชิ้นส่วนในจอ 3D หรือเลือกจากรายการด้านล่าง (ต้องอยู่ในโหมด EDIT)
+                    {lang === "th"
+                      ? "คลิกชิ้นส่วนในจอ 3D หรือเลือกจากรายการด้านล่าง"
+                      : "Click a part in the 3D viewport or outliner below."}
                   </div>
                 )}
 
-                <div className="scene-list-head">SCENE OUTLINER ({objects.length})</div>
+                <div className="scene-list-head">
+                  {lang === "th" ? `รายการในฉาก (${objects.length})` : `SCENE OUTLINER (${objects.length})`}
+                </div>
                 <div className="scene-list">
                   {objects.map((o) => (
                     <button
@@ -1744,39 +2458,105 @@ export default function Machine3DStudio({
                       className={`scene-list-item ${o.id === selectedId ? "active" : ""}`}
                       onClick={() => setSelectedId(o.id)}
                     >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{o.name}</span>
-                      <span className="mono" style={{ fontSize: 10, opacity: 0.7 }}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {o.parentId ? "↳ " : ""}
+                        {o.name}
+                      </span>
+                      <span className="mono" style={{ fontSize: 9, opacity: 0.72 }}>
                         {o.bindTag || "-"}
                       </span>
                     </button>
                   ))}
                 </div>
               </>
-            ) : (
-              /* LASER JOB & SIMULATION SETUP PANEL */
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            )}
+
+            {/* TAB 2: CUSTOM WORKPIECE BUILDER & PHYSICS RULES */}
+            {inspectorTab === "workpiece" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div className="form-field">
-                  <label>Laser Tracking Mode</label>
+                  <label>{lang === "th" ? "วัสดุชิ้นงานที่จะวิ่งบนสายพาน" : "Workpiece Material"}</label>
+                  <div className="material-grid">
+                    {(
+                      [
+                        { id: "cardboard", label: lang === "th" ? "กล่องกระดาษ" : "Cardboard", tag: "NON-METAL" },
+                        { id: "aluminum", label: lang === "th" ? "อลูมิเนียม" : "Aluminum", tag: "METAL" },
+                        { id: "steel", label: lang === "th" ? "เหล็ก" : "Steel", tag: "METAL" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        className={`eng-btn sm ${wpMaterial === m.id ? "primary" : ""}`}
+                        style={{ justifyContent: "space-between", height: 26 }}
+                        onClick={() => setWpMaterial(m.id)}
+                      >
+                        <span>{m.label}</span>
+                        <span className="mono" style={{ fontSize: 9, opacity: 0.8 }}>
+                          {m.tag}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 2 }}>
+                    {lang === "th"
+                      ? "* เซ็นเซอร์ Inductive PNP จะตรวจจับเฉพาะอลูมิเนียมและเหล็กเท่านั้น"
+                      : "* Inductive PNP sensors only trigger on Aluminum or Steel."}
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <label>{lang === "th" ? "ขนาดชิ้นงาน กว้าง / สูง / ลึก (mm)" : "Dimensions W / H / D (mm)"}</label>
+                  <div className="vec3-grid">
+                    <input
+                      className="eng-input mono"
+                      type="number"
+                      min={100}
+                      max={450}
+                      step={20}
+                      value={wpWidthMm}
+                      onChange={(e) => setWpWidthMm(Math.max(100, Math.min(450, Number(e.target.value) || 280)))}
+                    />
+                    <input
+                      className="eng-input mono"
+                      type="number"
+                      min={60}
+                      max={350}
+                      step={20}
+                      value={wpHeightMm}
+                      onChange={(e) => setWpHeightMm(Math.max(60, Math.min(350, Number(e.target.value) || 180)))}
+                    />
+                    <input
+                      className="eng-input mono"
+                      type="number"
+                      min={100}
+                      max={450}
+                      step={20}
+                      value={wpDepthMm}
+                      onChange={(e) => setWpDepthMm(Math.max(100, Math.min(450, Number(e.target.value) || 280)))}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <label>{lang === "th" ? "เมื่อวิ่งสุดสายพานให้ทำอะไร" : "End-of-Conveyor Behavior"}</label>
                   <div className="btn-pair">
                     <button
-                      className={`eng-btn sm ${laserMode === "stop_mark" ? "primary" : ""}`}
-                      onClick={() => setLaserMode("stop_mark")}
-                      title="หยุดสายพานตอนเลเซอร์ยิง แล้วเดินต่อเมื่อเสร็จ"
+                      className={`eng-btn sm ${endBehavior === "despawn" ? "primary" : ""}`}
+                      onClick={() => setEndBehavior("despawn")}
                     >
-                      Stop &amp; Mark
+                      {lang === "th" ? "หายไปเอง" : "Auto Despawn"}
                     </button>
                     <button
-                      className={`eng-btn sm ${laserMode === "fly_track" ? "primary" : ""}`}
-                      onClick={() => setLaserMode("fly_track")}
-                      title="สายพานไหลต่อเนื่อง หัวเลเซอร์วิ่งตามแกน X แล้วยิงสด"
+                      className={`eng-btn sm ${endBehavior === "hold" ? "primary" : ""}`}
+                      onClick={() => setEndBehavior("hold")}
                     >
-                      Fly Track
+                      {lang === "th" ? "หยุดรอปลายทาง" : "Hold / Queue"}
                     </button>
                   </div>
                 </div>
 
                 <div className="form-field">
-                  <label>Batch Target Qty (0 = Manual)</label>
+                  <label>{lang === "th" ? "จำนวนชิ้นงานเป้าหมาย (Batch Qty)" : "Batch Target Qty (0 = Manual)"}</label>
                   <div className="input-row">
                     <input
                       className="eng-input mono"
@@ -1787,7 +2567,50 @@ export default function Machine3DStudio({
                       onChange={(e) => setTargetQty(Math.max(0, Math.min(99, Number(e.target.value) || 0)))}
                     />
                     <button className="eng-btn sm primary" onClick={handleSpawnOne}>
-                      +1 Box
+                      +1 Part
+                    </button>
+                  </div>
+                </div>
+
+                <div className="coupling-box">
+                  <label className="form-checkbox-row" style={{ fontSize: 11, fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={strictPhysics}
+                      onChange={(e) => setStrictPhysics(e.target.checked)}
+                    />
+                    <span>
+                      {lang === "th"
+                        ? "Strict Physics (ต้องต่อมอเตอร์+พูลเลย์)"
+                        : "Strict Physics (Require Motor+Belt)"}
+                    </span>
+                  </label>
+                  <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                    {lang === "th"
+                      ? "เมื่อเปิดไว้ สายพานจะไม่หมุนจนกว่าจะเชื่อมมอเตอร์และสายพานส่งกำลังครบชุด"
+                      : "Conveyor stays stopped until linked to both a Motor and Drive Belt."}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: LASER JOB SETUP */}
+            {inspectorTab === "laser" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="form-field">
+                  <label>{lang === "th" ? "โหมดการยิงเลเซอร์" : "Laser Tracking Mode"}</label>
+                  <div className="btn-pair">
+                    <button
+                      className={`eng-btn sm ${laserMode === "stop_mark" ? "primary" : ""}`}
+                      onClick={() => setLaserMode("stop_mark")}
+                    >
+                      Stop &amp; Mark
+                    </button>
+                    <button
+                      className={`eng-btn sm ${laserMode === "fly_track" ? "primary" : ""}`}
+                      onClick={() => setLaserMode("fly_track")}
+                    >
+                      Fly Track
                     </button>
                   </div>
                 </div>
@@ -1798,11 +2621,11 @@ export default function Machine3DStudio({
                     checked={gateByTag}
                     onChange={(e) => setGateByTag(e.target.checked)}
                   />
-                  <span>Require PLC Tag (LASER.ENABLE)</span>
+                  <span>{lang === "th" ? "รอสัญญาณ Tag (LASER.ENABLE)" : "Require PLC Tag (LASER.ENABLE)"}</span>
                 </label>
 
                 <div className="form-field">
-                  <label>Laser Pattern Preset</label>
+                  <label>{lang === "th" ? "ลายเลเซอร์สำเร็จรูป" : "Laser Pattern Preset"}</label>
                   <div className="preset-grid">
                     {(["square", "circle", "cross", "zigzag"] as const).map((p) => (
                       <button
@@ -1816,10 +2639,13 @@ export default function Machine3DStudio({
                   </div>
                 </div>
 
-                {/* 2D Interactive Laser Drawing Pad */}
                 <div className="form-field">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <label>2D Box Top (280x280mm) — Draw!</label>
+                    <label>
+                      {lang === "th"
+                        ? `วาดลาย (${wpWidthMm}×${wpDepthMm}mm)`
+                        : `Draw (${wpWidthMm}×${wpDepthMm}mm)`}
+                    </label>
                     <button
                       className="eng-btn sm"
                       style={{ height: 18, padding: "0 5px", fontSize: 9 }}
@@ -1843,14 +2669,12 @@ export default function Machine3DStudio({
                       onPointerUp={onPadUp}
                     >
                       <rect x="0" y="0" width="180" height="180" fill="var(--bg-surface)" />
-                      {/* 4x4 Grid */}
                       {[45, 90, 135].map((g) => (
                         <g key={g}>
                           <line x1={g} y1="0" x2={g} y2="180" stroke="var(--border-subtle)" strokeWidth="1" />
                           <line x1="0" y1={g} x2="180" y2={g} stroke="var(--border-subtle)" strokeWidth="1" />
                         </g>
                       ))}
-                      {/* Box safe margin outline */}
                       <rect
                         x="6"
                         y="6"
@@ -1861,9 +2685,7 @@ export default function Machine3DStudio({
                         strokeDasharray="4 2"
                         strokeWidth="1"
                       />
-                      {/* Target center marker */}
                       <circle cx={targetDotX} cy={targetDotY} r="3" fill="var(--accent)" />
-                      {/* Active Laser Trace */}
                       {padSvgPath && (
                         <path
                           d={padSvgPath}
@@ -1877,7 +2699,7 @@ export default function Machine3DStudio({
                     </svg>
                   </div>
                   {pathOutOfBounds && (
-                    <div className="warn-badge mono">WARNING: MARK EXCEEDS BOX EDGE!</div>
+                    <div className="warn-badge mono">WARNING: MARK EXCEEDS PART EDGE!</div>
                   )}
                 </div>
 
@@ -1888,21 +2710,19 @@ export default function Machine3DStudio({
                       className="eng-input mono"
                       type="number"
                       step="10"
-                      min={-140}
-                      max={140}
+                      min={-200}
+                      max={200}
                       value={laserOffsetX}
                       onChange={(e) => setLaserOffsetX(Number(e.target.value) || 0)}
-                      title="Offset X along belt (mm)"
                     />
                     <input
                       className="eng-input mono"
                       type="number"
                       step="10"
-                      min={-140}
-                      max={140}
+                      min={-200}
+                      max={200}
                       value={laserOffsetY}
                       onChange={(e) => setLaserOffsetY(Number(e.target.value) || 0)}
-                      title="Offset Y across belt (mm)"
                     />
                   </div>
                 </div>
@@ -1914,7 +2734,7 @@ export default function Machine3DStudio({
                       className="eng-slider"
                       type="range"
                       min={40}
-                      max={260}
+                      max={Math.min(wpWidthMm, wpDepthMm)}
                       step={10}
                       value={patternSizeMm}
                       onChange={(e) => setPatternSizeMm(Number(e.target.value))}
@@ -1933,6 +2753,23 @@ export default function Machine3DStudio({
                   Center Target (0, 0 mm)
                 </button>
               </div>
+            )}
+
+            {/* TAB 4: VISUAL LOGIC RULES & CUSTOM JS SCRIPT */}
+            {inspectorTab === "logic" && (
+              <LogicPanel
+                lang={lang}
+                tags={tags}
+                rules={rules}
+                firedRuleIds={simStats.firedRuleIds}
+                onChangeRules={setRules}
+                scriptCode={scriptCode}
+                onChangeScriptCode={setScriptCode}
+                scriptLoopEnabled={scriptLoopEnabled}
+                onToggleScriptLoop={setScriptLoopEnabled}
+                scriptError={scriptError}
+                onRunScriptOnce={handleRunScriptOnce}
+              />
             )}
           </div>
         </aside>

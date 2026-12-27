@@ -2,30 +2,39 @@ import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from app.core.models import TagWriteRequest
+from app.core.models import (
+    Tag,
+    TagCreateRequest,
+    TagQuality,
+    TagUpdateRequest,
+    TagWriteRequest,
+    default_value_for,
+)
 from app.core.tag_engine import TagEngine
 from app.drivers.simulator import SimulatorDriver
+from app.storage.project_store import ProjectStore
 
+project_store = ProjectStore("projects/Line01_Sim.ma")
 tag_engine = TagEngine()
 simulator = SimulatorDriver(tag_engine)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # เปิดเครื่องจำลองตอนรันเซิร์ฟเวอร์
+    # โหลด Tag ทั้งหมดจากไฟล์โปรเจกต์ .ma เข้าสู่ระบบกลาง
+    for tag in project_store.load_or_seed_tags():
+        tag_engine.register_tag(tag)
     await simulator.start(interval_sec=0.5)
     yield
-    # ปิดเครื่องจำลองอย่างเรียบร้อยตอนหยุดเซิร์ฟเวอร์
     await simulator.stop()
 
 
 app = FastAPI(
     title="MA Core Engine",
-    version="0.1.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
-# เปิด CORS เพื่อให้ MA Machine Studio และ MA View เชื่อมต่อเข้ามาได้
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -39,20 +48,89 @@ app.add_middleware(
 async def health_check():
     return {
         "system": "MA Core Engine",
-        "version": "0.1.0",
+        "version": "0.3.0",
         "status": "ONLINE",
+        "project": project_store.get_info()["name"],
+    }
+
+
+@app.get("/api/project")
+async def get_project_info():
+    info = project_store.get_info()
+    return {
+        **info,
+        "tag_count": tag_engine.get_snapshot()["count"],
     }
 
 
 @app.get("/api/tags")
 async def list_tags():
-    """ดึงค่า Tag ทั้งหมด"""
     return tag_engine.get_snapshot()
+
+
+@app.post("/api/tags", status_code=201)
+async def create_tag(payload: TagCreateRequest):
+    clean_id = payload.id.strip().upper()
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="Tag ID ห้ามว่าง")
+    if tag_engine.get_tag(clean_id):
+        raise HTTPException(status_code=409, detail=f"มี Tag '{clean_id}' อยู่ในโปรเจกต์แล้ว")
+
+    new_tag = Tag(
+        id=clean_id,
+        name=payload.name.strip() or clean_id,
+        driver=payload.driver.strip(),
+        address=payload.address.strip(),
+        data_type=payload.data_type,
+        unit=payload.unit.strip(),
+        value=default_value_for(payload.data_type),
+        quality=TagQuality.GOOD if payload.driver == "simulator" else TagQuality.UNCERTAIN,
+        writable=payload.writable,
+    )
+    project_store.upsert_tag(new_tag)
+    tag_engine.register_tag(new_tag)
+    return {"status": "CREATED", "tag": new_tag.model_dump(mode="json")}
+
+
+@app.put("/api/tags/{tag_id}")
+async def update_tag(tag_id: str, payload: TagUpdateRequest):
+    existing = tag_engine.get_tag(tag_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"ไม่พบ Tag: {tag_id}")
+
+    keep_value = (
+        existing.value
+        if existing.data_type == payload.data_type
+        else default_value_for(payload.data_type)
+    )
+    updated = Tag(
+        id=tag_id,
+        name=payload.name.strip() or tag_id,
+        driver=payload.driver.strip(),
+        address=payload.address.strip(),
+        data_type=payload.data_type,
+        unit=payload.unit.strip(),
+        value=keep_value,
+        quality=TagQuality.GOOD if payload.driver == "simulator" else TagQuality.UNCERTAIN,
+        writable=payload.writable,
+    )
+    project_store.upsert_tag(updated)
+    tag_engine.register_tag(updated)
+    return {"status": "UPDATED", "tag": updated.model_dump(mode="json")}
+
+
+@app.delete("/api/tags/{tag_id}")
+async def delete_tag(tag_id: str):
+    if not tag_engine.get_tag(tag_id):
+        raise HTTPException(status_code=404, detail=f"ไม่พบ Tag: {tag_id}")
+
+    project_store.delete_tag(tag_id)
+    tag_engine.unregister_tag(tag_id)
+    return {"status": "DELETED", "id": tag_id}
 
 
 @app.post("/api/tags/{tag_id}/write")
 async def write_tag(tag_id: str, payload: TagWriteRequest):
-    """สั่งเขียนค่าไปยัง Tag (เช่น สั่ง Start/Stop หรือปรับ Hz)"""
     try:
         updated = await tag_engine.write_tag(tag_id, payload.value)
         return {"status": "OK", "tag": updated.model_dump(mode="json")}
@@ -66,7 +144,6 @@ async def write_tag(tag_id: str, payload: TagWriteRequest):
 
 @app.websocket("/ws/tags")
 async def websocket_tags(websocket: WebSocket):
-    """ท่อส่งข้อมูล Real-time ให้หน้าจอ PC และมือถือ"""
     await websocket.accept()
     try:
         while True:

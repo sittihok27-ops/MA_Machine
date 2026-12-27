@@ -17,11 +17,21 @@ class TagQuality(str, Enum):
     UNCERTAIN = "UNCERTAIN"
 
 
+def default_value_for(data_type: DataType) -> Any:
+    if data_type == DataType.BOOL:
+        return False
+    if data_type == DataType.INT:
+        return 0
+    if data_type == DataType.FLOAT:
+        return 0.0
+    return ""
+
+
 class Tag(BaseModel):
-    id: str                         # เช่น "CONV.SPEED_HZ"
-    name: str                       # ชื่ออ่านง่าย เช่น "Conveyor Speed"
-    driver: str                     # ต้นทาง เช่น "simulator", "mitsubishi_mc", "opcua"
-    address: str                    # แอดเดรสปลายทาง เช่น "D100", "M0", "SIM_SPEED"
+    id: str
+    name: str
+    driver: str
+    address: str
     data_type: DataType
     unit: str = ""
     value: Any = None
@@ -30,6 +40,25 @@ class Tag(BaseModel):
     timestamp: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
+
+
+class TagCreateRequest(BaseModel):
+    id: str
+    name: str
+    driver: str = "simulator"
+    address: str
+    data_type: DataType = DataType.FLOAT
+    unit: str = ""
+    writable: bool = False
+
+
+class TagUpdateRequest(BaseModel):
+    name: str
+    driver: str = "simulator"
+    address: str
+    data_type: DataType = DataType.FLOAT
+    unit: str = ""
+    writable: bool = False
 
 
 class TagWriteRequest(BaseModel):

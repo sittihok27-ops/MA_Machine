@@ -2,7 +2,7 @@ import asyncio
 import random
 from abc import ABC, abstractmethod
 from typing import Any
-from app.core.models import DataType, Tag, TagQuality
+from app.core.models import Tag, TagQuality
 from app.core.tag_engine import TagEngine
 
 
@@ -49,7 +49,7 @@ class BaseDriver(ABC):
 
 
 class SimulatorDriver(BaseDriver):
-    """จำลองเครื่องจักรสายพาน + มอเตอร์ + กล้องตรวจจับ OK/NG"""
+    """จำลองเครื่องจักร + รองรับ Memory Tag ที่ผู้ใช้สร้างเพิ่มเอง"""
 
     def __init__(self, engine: TagEngine) -> None:
         super().__init__(name="simulator", engine=engine)
@@ -58,108 +58,51 @@ class SimulatorDriver(BaseDriver):
         self.motor_temp = 32.0
         self.ok_count = 0
         self.ng_count = 0
+        self.custom_memory: dict[str, Any] = {}
 
     async def setup_tags(self) -> None:
-        default_tags = [
-            Tag(
-                id="SYS.RUN_CMD",
-                name="Machine Run Command",
-                driver=self.name,
-                address="SIM_M0",
-                data_type=DataType.BOOL,
-                value=self.is_running_cmd,
-                quality=TagQuality.GOOD,
-                writable=True,
-            ),
-            Tag(
-                id="CONV.SPEED_HZ",
-                name="Conveyor Speed Setpoint",
-                driver=self.name,
-                address="SIM_D100",
-                data_type=DataType.FLOAT,
-                unit="Hz",
-                value=self.speed_hz,
-                quality=TagQuality.GOOD,
-                writable=True,
-            ),
-            Tag(
-                id="MOTOR.TEMP_C",
-                name="Main Motor Temperature",
-                driver=self.name,
-                address="SIM_D102",
-                data_type=DataType.FLOAT,
-                unit="°C",
-                value=self.motor_temp,
-                quality=TagQuality.GOOD,
-                writable=False,
-            ),
-            Tag(
-                id="QC.OK_COUNT",
-                name="Vision QC Good Count",
-                driver=self.name,
-                address="SIM_D200",
-                data_type=DataType.INT,
-                unit="pcs",
-                value=self.ok_count,
-                quality=TagQuality.GOOD,
-                writable=False,
-            ),
-            Tag(
-                id="QC.NG_COUNT",
-                name="Vision QC Reject Count",
-                driver=self.name,
-                address="SIM_D202",
-                data_type=DataType.INT,
-                unit="pcs",
-                value=self.ng_count,
-                quality=TagQuality.GOOD,
-                writable=False,
-            ),
-            Tag(
-                id="ALM.OVERHEAT",
-                name="Motor Overheat Alarm (>75°C)",
-                driver=self.name,
-                address="SIM_M100",
-                data_type=DataType.BOOL,
-                value=False,
-                quality=TagQuality.GOOD,
-                writable=False,
-            ),
-        ]
-        for tag in default_tags:
-            self.engine.register_tag(tag)
+        # โหลด Tag จากไฟล์โปรเจกต์ .ma ผ่าน main.py แทนการฮาร์ดโค้ด
+        pass
 
     async def write(self, tag: Tag, value: Any) -> bool:
-        if tag.id == "SYS.RUN_CMD":
+        if tag.address == "SIM_M0":
             self.is_running_cmd = bool(value)
             return True
-        if tag.id == "CONV.SPEED_HZ":
-            # ล็อกช่วงความถี่ 0 - 60 Hz เหมือน Inverter จริง
+        if tag.address == "SIM_D100":
             self.speed_hz = max(0.0, min(60.0, float(value)))
             return True
-        return False
+        # รองรับการเขียนค่าลง Tag จำลองที่ผู้ใช้สร้างเพิ่มเอง
+        self.custom_memory[tag.address] = value
+        return True
 
     async def poll_once(self) -> None:
         if self.is_running_cmd and self.speed_hz > 0:
-            # อุณหภูมิมอเตอร์ค่อยๆ ไต่ตามความเร็วสายพาน
             target_temp = 35.0 + (self.speed_hz * 0.75)
             self.motor_temp += (target_temp - self.motor_temp) * 0.08 + random.uniform(-0.3, 0.4)
 
-            # จำลองชิ้นงานผ่านกล้องตามความเร็วสายพาน
             if random.random() < (self.speed_hz / 100.0):
                 if random.random() < 0.08:
                     self.ng_count += 1
                 else:
                     self.ok_count += 1
         else:
-            # หยุดเครื่อง อุณหภูมิค่อยๆ เย็นลงสู่อุณหภูมิห้อง (30°C)
             self.motor_temp += (30.0 - self.motor_temp) * 0.1
 
         overheat = self.motor_temp >= 75.0
 
-        self.engine.update_value("SYS.RUN_CMD", self.is_running_cmd)
-        self.engine.update_value("CONV.SPEED_HZ", round(self.speed_hz, 2))
-        self.engine.update_value("MOTOR.TEMP_C", round(self.motor_temp, 2))
-        self.engine.update_value("QC.OK_COUNT", self.ok_count)
-        self.engine.update_value("QC.NG_COUNT", self.ng_count)
-        self.engine.update_value("ALM.OVERHEAT", overheat)
+        builtin_values: dict[str, Any] = {
+            "SIM_M0": self.is_running_cmd,
+            "SIM_D100": round(self.speed_hz, 2),
+            "SIM_D102": round(self.motor_temp, 2),
+            "SIM_D200": self.ok_count,
+            "SIM_D202": self.ng_count,
+            "SIM_M100": overheat,
+        }
+
+        for tag in self.engine.get_tags_by_driver(self.name):
+            if tag.address in builtin_values:
+                self.engine.update_value(tag.id, builtin_values[tag.address], TagQuality.GOOD)
+            elif tag.address in self.custom_memory:
+                self.engine.update_value(tag.id, self.custom_memory[tag.address], TagQuality.GOOD)
+            else:
+                self.engine.update_value(tag.id, tag.value, TagQuality.GOOD)

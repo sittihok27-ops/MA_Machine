@@ -11,17 +11,20 @@ class TagEngine:
     def register_driver_writer(
         self, driver_name: str, handler: Callable[[Tag, Any], Awaitable[bool]]
     ) -> None:
-        """ให้ Driver มาลงทะเบียนฟังก์ชันรับคำสั่ง Write"""
         self._write_handlers[driver_name] = handler
 
     def register_tag(self, tag: Tag) -> None:
-        """ลงทะเบียน Tag เข้าสู่ระบบกลาง"""
         self._tags[tag.id] = tag
+
+    def unregister_tag(self, tag_id: str) -> bool:
+        return self._tags.pop(tag_id, None) is not None
+
+    def get_tags_by_driver(self, driver_name: str) -> list[Tag]:
+        return [t for t in self._tags.values() if t.driver == driver_name]
 
     def update_value(
         self, tag_id: str, value: Any, quality: TagQuality = TagQuality.GOOD
     ) -> None:
-        """Driver เรียกใช้ฟังก์ชันนี้เมื่ออ่านค่าใหม่ได้"""
         tag = self._tags.get(tag_id)
         if not tag:
             return
@@ -33,7 +36,6 @@ class TagEngine:
         return self._tags.get(tag_id)
 
     def get_snapshot(self) -> dict[str, Any]:
-        """ดึงค่า Tag ทั้งหมด ณ ปัจจุบันส่งให้ UI / WebSocket"""
         return {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "count": len(self._tags),
@@ -41,14 +43,12 @@ class TagEngine:
         }
 
     async def write_tag(self, tag_id: str, raw_value: Any) -> Tag:
-        """รับคำสั่งเขียนค่าจาก UI แล้วส่งต่อไปให้ Driver ที่รับผิดชอบ"""
         tag = self._tags.get(tag_id)
         if not tag:
             raise KeyError(f"ไม่พบ Tag: {tag_id}")
         if not tag.writable:
             raise PermissionError(f"Tag '{tag_id}' เป็นแบบอ่านอย่างเดียว (Read-Only)")
 
-        # แปลงชนิดข้อมูลให้ตรงตามสเปกของ Tag
         try:
             if tag.data_type == DataType.BOOL:
                 if isinstance(raw_value, str):

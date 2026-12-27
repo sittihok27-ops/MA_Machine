@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+
+type DataType = "BOOL" | "INT" | "FLOAT" | "STRING";
 
 interface TagItem {
   id: string;
   name: string;
   driver: string;
   address: string;
-  data_type: "BOOL" | "INT" | "FLOAT" | "STRING";
+  data_type: DataType;
   unit: string;
   value: boolean | number | string | null;
   quality: "GOOD" | "BAD" | "UNCERTAIN";
@@ -36,12 +38,33 @@ interface AlarmRecord {
   acknowledged: boolean;
 }
 
+interface TagFormState {
+  id: string;
+  name: string;
+  driver: string;
+  address: string;
+  data_type: DataType;
+  unit: string;
+  writable: boolean;
+}
+
 type ThemeMode = "light" | "dark";
 type AccentMode = "steel" | "orange";
 type DragTarget = "left" | "right" | "console" | null;
+type WorkspaceTab = "watch" | "editor" | "alarms";
 
 const API_BASE = "http://127.0.0.1:8000";
 const WS_URL = "ws://127.0.0.1:8000/ws/tags";
+
+const EMPTY_FORM: TagFormState = {
+  id: "",
+  name: "",
+  driver: "simulator",
+  address: "SIM_D300",
+  data_type: "FLOAT",
+  unit: "",
+  writable: true,
+};
 
 function clockNow(): string {
   return new Date().toLocaleTimeString("en-GB", { hour12: false });
@@ -114,6 +137,39 @@ function IconTable() {
   );
 }
 
+function IconTag() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <path d="M2.2 2.2h5.2l6.2 6.2-5.2 5.2-6.2-6.2V2.2z" />
+      <circle cx="5.2" cy="5.2" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function IconPlus() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M8 2.5v11M2.5 8h11" />
+    </svg>
+  );
+}
+
+function IconEdit() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M11.2 2.3 13.7 4.8 5.4 13.1 2.4 13.6 2.9 10.6 11.2 2.3z" />
+    </svg>
+  );
+}
+
+function IconTrash() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M2.8 4.2h10.4M6 4.2V2.6h4v1.6M4.4 4.2l.6 9.2h6l.6-9.2" />
+    </svg>
+  );
+}
+
 function IconCpu() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
@@ -141,14 +197,23 @@ export default function App() {
     return saved === "orange" ? "orange" : "steel";
   });
 
+  const [projectName, setProjectName] = useState<string>("Line01_Sim.ma");
   const [onlineEnabled, setOnlineEnabled] = useState(true);
   const [connected, setConnected] = useState(false);
   const [tags, setTags] = useState<TagItem[]>([]);
   const [selectedTagId, setSelectedTagId] = useState<string>("CONV.SPEED_HZ");
-  const [activeTab, setActiveTab] = useState<"watch" | "alarms">("watch");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("watch");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string>("--:--:--");
   const [speedInput, setSpeedInput] = useState<string>("35");
+  const [quickWriteVal, setQuickWriteVal] = useState<string>("");
+
+  /* Tag Editor States */
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [formMode, setFormMode] = useState<"closed" | "create" | "edit">("closed");
+  const [formState, setFormState] = useState<TagFormState>(EMPTY_FORM);
+  const [formError, setFormError] = useState<string>("");
+  const [savingTag, setSavingTag] = useState<boolean>(false);
 
   const [alarms, setAlarms] = useState<AlarmRecord[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([
@@ -156,13 +221,13 @@ export default function App() {
       id: 1,
       time: clockNow(),
       level: "info",
-      message: "MA Machine Studio v0.2.0 initialized. Project workspace: Line01_Sim.ma",
+      message: "MA Machine Studio v0.3.0 initialized. Loading SQLite project file...",
     },
   ]);
 
   /* Resizable Pane Dimensions */
   const [leftWidth, setLeftWidth] = useState(220);
-  const [rightWidth, setRightWidth] = useState(288);
+  const [rightWidth, setRightWidth] = useState(292);
   const [consoleHeight, setConsoleHeight] = useState(140);
   const [dragging, setDragging] = useState<DragTarget>(null);
 
@@ -175,7 +240,7 @@ export default function App() {
     setLogs((prev) => [{ id: nextId, time: clockNow(), level, message }, ...prev].slice(0, 100));
   };
 
-  /* Apply Theme & Accent to Root DOM */
+  /* Apply Theme & Accent */
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("ma-theme", theme);
@@ -186,12 +251,35 @@ export default function App() {
     localStorage.setItem("ma-accent", accent);
   }, [accent]);
 
+  /* Fetch Project Metadata */
+  useEffect(() => {
+    fetch(`${API_BASE}/api/project`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.name) {
+          setProjectName(data.name);
+          pushLog("ok", `Project loaded: ${data.name} (${data.tag_count} tags in SQLite store)`);
+        }
+      })
+      .catch(() => {
+        // Core Engine might still be starting
+      });
+  }, []);
+
   /* Close dropdown menus on outside click */
   useEffect(() => {
     const close = () => setOpenMenu(null);
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, []);
+
+  /* Sync Quick Write input when selecting a different Tag */
+  useEffect(() => {
+    const t = tags.find((item) => item.id === selectedTagId);
+    if (t) {
+      setQuickWriteVal(t.value === null ? "" : String(t.value));
+    }
+  }, [selectedTagId]);
 
   /* Pane Drag Resizing */
   useEffect(() => {
@@ -325,6 +413,114 @@ export default function App() {
     }
   };
 
+  /* Tag Editor CRUD Handlers */
+  const openCreateForm = () => {
+    setActiveTab("editor");
+    setFormError("");
+    setFormState({ ...EMPTY_FORM });
+    setFormMode("create");
+  };
+
+  const openEditForm = (tag: TagItem) => {
+    setFormError("");
+    setFormState({
+      id: tag.id,
+      name: tag.name,
+      driver: tag.driver,
+      address: tag.address,
+      data_type: tag.data_type,
+      unit: tag.unit,
+      writable: tag.writable,
+    });
+    setFormMode("edit");
+  };
+
+  const handleSaveTag = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError("");
+
+    const cleanId = formState.id.trim().toUpperCase();
+    const cleanAddr = formState.address.trim();
+    if (!cleanId || !cleanAddr) {
+      setFormError("กรุณากรอก Tag ID และ Address ให้ครบถ้วน");
+      return;
+    }
+
+    setSavingTag(true);
+    try {
+      const isCreate = formMode === "create";
+      const url = isCreate
+        ? `${API_BASE}/api/tags`
+        : `${API_BASE}/api/tags/${encodeURIComponent(formState.id)}`;
+      const method = isCreate ? "POST" : "PUT";
+
+      const payload = isCreate
+        ? {
+            id: cleanId,
+            name: formState.name.trim() || cleanId,
+            driver: formState.driver,
+            address: cleanAddr,
+            data_type: formState.data_type,
+            unit: formState.unit.trim(),
+            writable: formState.writable,
+          }
+        : {
+            name: formState.name.trim() || formState.id,
+            driver: formState.driver,
+            address: cleanAddr,
+            data_type: formState.data_type,
+            unit: formState.unit.trim(),
+            writable: formState.writable,
+          };
+
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setFormError(json.detail ?? "ไม่สามารถบันทึก Tag ได้");
+        return;
+      }
+
+      pushLog(
+        "ok",
+        isCreate
+          ? `TAG CREATED [${cleanId}] saved to ${projectName}`
+          : `TAG UPDATED [${formState.id}] saved to ${projectName}`
+      );
+      setSelectedTagId(cleanId);
+      setFormMode("closed");
+    } catch {
+      setFormError("ไม่สามารถติดต่อ Core Engine ได้");
+    } finally {
+      setSavingTag(false);
+    }
+  };
+
+  const handleDeleteTag = async (tag: TagItem) => {
+    const confirmed = window.confirm(`ลบ Tag "${tag.id}" ออกจากไฟล์โปรเจกต์ ${projectName} ใช่ไหม?`);
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/tags/${encodeURIComponent(tag.id)}`, {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        pushLog("alm", `DELETE FAILED [${tag.id}]: ${json.detail ?? res.statusText}`);
+        return;
+      }
+      pushLog("cmd", `TAG DELETED [${tag.id}] removed from ${projectName}`);
+      if (formMode === "edit" && formState.id === tag.id) {
+        setFormMode("closed");
+      }
+    } catch {
+      pushLog("alm", `DELETE ERROR [${tag.id}]: Core Engine unreachable.`);
+    }
+  };
+
   const toggleOnline = () => {
     setOnlineEnabled((prev) => {
       const next = !prev;
@@ -366,6 +562,17 @@ export default function App() {
 
   const unackedCount = alarms.filter((a) => !a.acknowledged || a.active).length;
 
+  const filteredTags = tags.filter((t) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      t.id.toLowerCase().includes(q) ||
+      t.name.toLowerCase().includes(q) ||
+      t.address.toLowerCase().includes(q) ||
+      t.driver.toLowerCase().includes(q)
+    );
+  });
+
   return (
     <div className="ide-shell">
       {/* 1. Native Desktop Menu Bar */}
@@ -385,17 +592,18 @@ export default function App() {
             </button>
             {openMenu === "file" && (
               <div className="menu-dropdown">
-                <button className="menu-item" disabled>
-                  <span>New Project (.ma)</span>
-                  <span className="menu-shortcut">Ctrl+N</span>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    openCreateForm();
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>New Tag...</span>
                 </button>
+                <div className="menu-sep" />
                 <button className="menu-item" disabled>
-                  <span>Open Project...</span>
-                  <span className="menu-shortcut">Ctrl+O</span>
-                </button>
-                <button className="menu-item" disabled>
-                  <span>Save Project</span>
-                  <span className="menu-shortcut">Ctrl+S</span>
+                  <span>Active File: {projectName}</span>
                 </button>
                 <div className="menu-sep" />
                 <button
@@ -428,6 +636,15 @@ export default function App() {
                   }}
                 >
                   <span>Watch Table</span>
+                </button>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    setActiveTab("editor");
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Tag Editor (.ma)</span>
                 </button>
                 <button
                   className="menu-item"
@@ -529,7 +746,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="menu-right mono">Line01_Sim.ma — v0.2.0</div>
+        <div className="menu-right mono">{projectName} — v0.3.0</div>
       </nav>
 
       {/* 2. Compact Engineering Toolbar */}
@@ -563,6 +780,11 @@ export default function App() {
           </button>
 
           <div className="tb-sep" />
+
+          <button className="tb-btn" onClick={openCreateForm} title="Create new Tag in .ma project">
+            <IconPlus />
+            <span>New Tag</span>
+          </button>
 
           <button
             className={`tb-alarm-pill ${isOverheat || unackedCount > 0 ? "has-alarm" : ""}`}
@@ -609,7 +831,7 @@ export default function App() {
               <div className="tree-section">
                 <div className="tree-folder">
                   <IconFolder />
-                  <span>Line01_Sim.ma</span>
+                  <span>{projectName}</span>
                 </div>
                 <div
                   className={`tree-node ${activeTab === "watch" ? "active" : ""}`}
@@ -620,6 +842,16 @@ export default function App() {
                     <span>Watch Table 1</span>
                   </span>
                   <span className="tree-meta mono">{tags.length}</span>
+                </div>
+                <div
+                  className={`tree-node ${activeTab === "editor" ? "active" : ""}`}
+                  onClick={() => setActiveTab("editor")}
+                >
+                  <span className="tree-node-left">
+                    <IconTag />
+                    <span>Tag Editor</span>
+                  </span>
+                  <span className="tree-meta mono">SQL</span>
                 </div>
                 <div
                   className={`tree-node ${activeTab === "alarms" ? "active" : ""}`}
@@ -689,6 +921,13 @@ export default function App() {
               <span className="tab-badge mono">{tags.length}</span>
             </button>
             <button
+              className={`tab-btn ${activeTab === "editor" ? "active" : ""}`}
+              onClick={() => setActiveTab("editor")}
+            >
+              <IconTag />
+              <span>Tag Editor</span>
+            </button>
+            <button
               className={`tab-btn ${activeTab === "alarms" ? "active" : ""}`}
               onClick={() => setActiveTab("alarms")}
             >
@@ -715,13 +954,15 @@ export default function App() {
             </div>
           )}
 
-          <div className="pane-scroll">
-            {activeTab === "watch" ? (
+          {/* TAB 1: LIVE WATCH TABLE */}
+          {activeTab === "watch" && (
+            <div className="pane-scroll">
               <table className="grid-table">
                 <thead>
                   <tr>
                     <th>Tag ID</th>
                     <th>Description</th>
+                    <th>Driver</th>
                     <th>Address</th>
                     <th>Type</th>
                     <th>Value</th>
@@ -745,6 +986,9 @@ export default function App() {
                           {tag.id}
                         </td>
                         <td style={{ color: "var(--text-secondary)" }}>{tag.name}</td>
+                        <td className="mono" style={{ color: "var(--text-muted)" }}>
+                          {tag.driver}
+                        </td>
                         <td className="mono" style={{ color: "var(--text-muted)" }}>
                           {tag.address}
                         </td>
@@ -776,7 +1020,15 @@ export default function App() {
                         <td className="mono" style={{ color: "var(--text-muted)" }}>
                           {tag.unit || "-"}
                         </td>
-                        <td className={tag.quality === "GOOD" ? "qual-good" : "qual-bad"}>
+                        <td
+                          className={
+                            tag.quality === "GOOD"
+                              ? "qual-good"
+                              : tag.quality === "BAD"
+                              ? "qual-bad"
+                              : "qual-unc"
+                          }
+                        >
                           {tag.quality}
                         </td>
                         <td
@@ -793,79 +1045,281 @@ export default function App() {
                   })}
                 </tbody>
               </table>
-            ) : (
-              <div>
-                <div
-                  style={{
-                    padding: "6px 10px",
-                    borderBottom: "1px solid var(--border-subtle)",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    background: "var(--bg-panel)",
-                  }}
-                >
-                  <span style={{ fontWeight: 600, color: "var(--text-secondary)" }}>
-                    Session Alarm History ({alarms.length})
-                  </span>
-                  <button className="eng-btn sm" onClick={ackAllAlarms} disabled={alarms.length === 0}>
-                    Acknowledge All
+            </div>
+          )}
+
+          {/* TAB 2: TAG EDITOR (.ma SQLITE) */}
+          {activeTab === "editor" && (
+            <>
+              <div className="subbar">
+                <div className="subbar-group">
+                  <button className="eng-btn primary sm" onClick={openCreateForm}>
+                    <IconPlus />
+                    <span>New Tag</span>
                   </button>
+                  <input
+                    className="eng-input mono"
+                    style={{ width: 220, height: 22, fontSize: 11 }}
+                    placeholder="Filter ID, address, driver..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
                 </div>
+                <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  STORE: {projectName} ({filteredTags.length}/{tags.length})
+                </span>
+              </div>
+
+              {formMode !== "closed" && (
+                <form className="editor-form-dock" onSubmit={handleSaveTag}>
+                  <div className="editor-form-title">
+                    <span>
+                      {formMode === "create"
+                        ? "Create New Project Tag"
+                        : `Edit Tag Definition: ${formState.id}`}
+                    </span>
+                    <button
+                      type="button"
+                      className="eng-btn sm"
+                      onClick={() => setFormMode("closed")}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+
+                  <div className="form-grid">
+                    <div className="form-field">
+                      <label>Tag ID</label>
+                      <input
+                        className="eng-input mono"
+                        placeholder="e.g. LASER.ENABLE"
+                        disabled={formMode === "edit"}
+                        value={formState.id}
+                        onChange={(e) => setFormState({ ...formState, id: e.target.value })}
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label>Description</label>
+                      <input
+                        className="eng-input"
+                        placeholder="e.g. Laser Marking Enable"
+                        value={formState.name}
+                        onChange={(e) => setFormState({ ...formState, name: e.target.value })}
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label>Driver</label>
+                      <select
+                        className="eng-select mono"
+                        value={formState.driver}
+                        onChange={(e) => setFormState({ ...formState, driver: e.target.value })}
+                      >
+                        <option value="simulator">simulator</option>
+                        <option value="mitsubishi_mc">mitsubishi_mc</option>
+                        <option value="opcua">opcua</option>
+                        <option value="vision">vision</option>
+                      </select>
+                    </div>
+                    <div className="form-field">
+                      <label>Device Address</label>
+                      <input
+                        className="eng-input mono"
+                        placeholder="e.g. SIM_D300 / D100 / M10"
+                        value={formState.address}
+                        onChange={(e) => setFormState({ ...formState, address: e.target.value })}
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label>Data Type</label>
+                      <select
+                        className="eng-select mono"
+                        value={formState.data_type}
+                        onChange={(e) =>
+                          setFormState({ ...formState, data_type: e.target.value as DataType })
+                        }
+                      >
+                        <option value="BOOL">BOOL</option>
+                        <option value="INT">INT</option>
+                        <option value="FLOAT">FLOAT</option>
+                        <option value="STRING">STRING</option>
+                      </select>
+                    </div>
+                    <div className="form-field">
+                      <label>Engineering Unit</label>
+                      <input
+                        className="eng-input mono"
+                        placeholder="Hz, °C, mm, pcs"
+                        value={formState.unit}
+                        onChange={(e) => setFormState({ ...formState, unit: e.target.value })}
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label>Access Permission</label>
+                      <label className="form-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={formState.writable}
+                          onChange={(e) =>
+                            setFormState({ ...formState, writable: e.target.checked })
+                          }
+                        />
+                        <span>Writable (Read / Write)</span>
+                      </label>
+                    </div>
+                    <div className="form-actions" style={{ marginTop: 0 }}>
+                      <button type="submit" className="eng-btn primary" disabled={savingTag}>
+                        {savingTag
+                          ? "Saving..."
+                          : formMode === "create"
+                          ? "Save to .ma"
+                          : "Update Tag"}
+                      </button>
+                    </div>
+                  </div>
+                  {formError && <div className="form-error">{formError}</div>}
+                </form>
+              )}
+
+              <div className="pane-scroll">
                 <table className="grid-table">
                   <thead>
                     <tr>
-                      <th>State</th>
                       <th>Tag ID</th>
-                      <th>Message</th>
-                      <th>Raised</th>
-                      <th>Cleared</th>
-                      <th>Action</th>
+                      <th>Description</th>
+                      <th>Driver</th>
+                      <th>Address</th>
+                      <th>Type</th>
+                      <th>Unit</th>
+                      <th>Access</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {alarms.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} style={{ textAlign: "center", padding: 20, color: "var(--text-muted)" }}>
-                          No alarms recorded in this session.
+                    {filteredTags.map((tag) => (
+                      <tr
+                        key={tag.id}
+                        className={selectedTag?.id === tag.id ? "selected" : ""}
+                        onClick={() => setSelectedTagId(tag.id)}
+                      >
+                        <td className="mono" style={{ fontWeight: 600 }}>
+                          {tag.id}
                         </td>
-                      </tr>
-                    ) : (
-                      alarms.map((alm) => (
-                        <tr key={alm.id}>
-                          <td>
-                            <span
-                              className={`state-chip ${
-                                alm.active ? "state-alm" : alm.acknowledged ? "state-off" : "state-on"
-                              }`}
-                            >
-                              <span className="led" />
-                              {alm.active ? "ACTIVE" : alm.acknowledged ? "ACKED" : "CLEARED"}
-                            </span>
-                          </td>
-                          <td className="mono" style={{ fontWeight: 600 }}>
-                            {alm.tagId}
-                          </td>
-                          <td>{alm.message}</td>
-                          <td className="mono">{alm.raisedAt}</td>
-                          <td className="mono">{alm.clearedAt ?? "-"}</td>
-                          <td>
+                        <td style={{ color: "var(--text-secondary)" }}>{tag.name}</td>
+                        <td className="mono">{tag.driver}</td>
+                        <td className="mono">{tag.address}</td>
+                        <td className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
+                          {tag.data_type}
+                        </td>
+                        <td className="mono">{tag.unit || "-"}</td>
+                        <td
+                          className="mono"
+                          style={{
+                            color: tag.writable ? "var(--status-warn)" : "var(--text-muted)",
+                            fontWeight: tag.writable ? 700 : 400,
+                          }}
+                        >
+                          {tag.writable ? "R/W" : "R"}
+                        </td>
+                        <td>
+                          <div className="row-actions">
                             <button
                               className="eng-btn sm"
-                              disabled={alm.acknowledged}
-                              onClick={() => ackAlarm(alm.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditForm(tag);
+                              }}
+                              title="Edit tag"
                             >
-                              {alm.acknowledged ? "Acked" : "ACK"}
+                              <IconEdit />
+                              <span>Edit</span>
                             </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
+                            <button
+                              className="eng-btn sm danger"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteTag(tag);
+                              }}
+                              title="Delete tag"
+                            >
+                              <IconTrash />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-            )}
-          </div>
+            </>
+          )}
+
+          {/* TAB 3: ALARM SUMMARY */}
+          {activeTab === "alarms" && (
+            <div className="pane-scroll">
+              <div className="subbar">
+                <span style={{ fontWeight: 600, color: "var(--text-secondary)" }}>
+                  Session Alarm History ({alarms.length})
+                </span>
+                <button className="eng-btn sm" onClick={ackAllAlarms} disabled={alarms.length === 0}>
+                  Acknowledge All
+                </button>
+              </div>
+              <table className="grid-table">
+                <thead>
+                  <tr>
+                    <th>State</th>
+                    <th>Tag ID</th>
+                    <th>Message</th>
+                    <th>Raised</th>
+                    <th>Cleared</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {alarms.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        style={{ textAlign: "center", padding: 20, color: "var(--text-muted)" }}
+                      >
+                        No alarms recorded in this session.
+                      </td>
+                    </tr>
+                  ) : (
+                    alarms.map((alm) => (
+                      <tr key={alm.id}>
+                        <td>
+                          <span
+                            className={`state-chip ${
+                              alm.active ? "state-alm" : alm.acknowledged ? "state-off" : "state-on"
+                            }`}
+                          >
+                            <span className="led" />
+                            {alm.active ? "ACTIVE" : alm.acknowledged ? "ACKED" : "CLEARED"}
+                          </span>
+                        </td>
+                        <td className="mono" style={{ fontWeight: 600 }}>
+                          {alm.tagId}
+                        </td>
+                        <td>{alm.message}</td>
+                        <td className="mono">{alm.raisedAt}</td>
+                        <td className="mono">{alm.clearedAt ?? "-"}</td>
+                        <td>
+                          <button
+                            className="eng-btn sm"
+                            disabled={alm.acknowledged}
+                            onClick={() => ackAlarm(alm.id)}
+                          >
+                            {alm.acknowledged ? "Acked" : "ACK"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
 
         <div
@@ -1017,7 +1471,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Selected Tag Inspector */}
+              {/* Selected Tag Inspector + Quick Force Write */}
               {selectedTag && (
                 <div className="group-box">
                   <div className="group-head">
@@ -1037,6 +1491,42 @@ export default function App() {
                         {selectedTag.writable ? "Read / Write" : "Read Only"}
                       </span>
                     </div>
+
+                    {selectedTag.writable && (
+                      <div className="quick-write-box">
+                        <div className="quick-write-label">Force / Write Value</div>
+                        {selectedTag.data_type === "BOOL" ? (
+                          <div className="btn-pair">
+                            <button
+                              className={`eng-btn sm ${selectedTag.value ? "run-active" : ""}`}
+                              onClick={() => writeTag(selectedTag.id, true)}
+                            >
+                              FORCE ON (1)
+                            </button>
+                            <button
+                              className={`eng-btn sm ${!selectedTag.value ? "stop-active" : ""}`}
+                              onClick={() => writeTag(selectedTag.id, false)}
+                            >
+                              FORCE OFF (0)
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="input-row">
+                            <input
+                              className="eng-input mono"
+                              value={quickWriteVal}
+                              onChange={(e) => setQuickWriteVal(e.target.value)}
+                            />
+                            <button
+                              className="eng-btn primary"
+                              onClick={() => writeTag(selectedTag.id, quickWriteVal)}
+                            >
+                              Force
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1078,7 +1568,7 @@ export default function App() {
           <span className="sb-item">
             {connected ? "CORE: ONLINE (127.0.0.1:8000)" : "CORE: OFFLINE"}
           </span>
-          <span className="sb-item">DRIVER: SimulatorDriver</span>
+          <span className="sb-item">PROJECT: {projectName}</span>
           <span className="sb-item">TAGS: {tags.length}</span>
         </div>
         <div className="sb-group">

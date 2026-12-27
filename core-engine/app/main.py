@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 from app.core.models import (
     Tag,
     TagCreateRequest,
@@ -19,11 +20,25 @@ tag_engine = TagEngine()
 simulator = SimulatorDriver(tag_engine)
 
 
+class SceneObjectItem(BaseModel):
+    id: str
+    type: str
+    name: str
+    position: list[float]
+    rotationY: float = 0.0
+    scale: list[float] = [1.0, 1.0, 1.0]
+    bindTag: str = ""
+
+
+class SceneSaveRequest(BaseModel):
+    objects: list[SceneObjectItem]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # โหลด Tag ทั้งหมดจากไฟล์โปรเจกต์ .ma เข้าสู่ระบบกลาง
     for tag in project_store.load_or_seed_tags():
         tag_engine.register_tag(tag)
+    project_store.load_or_seed_scene()
     await simulator.start(interval_sec=0.5)
     yield
     await simulator.stop()
@@ -31,7 +46,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="MA Core Engine",
-    version="0.3.0",
+    version="0.5.0",
     lifespan=lifespan,
 )
 
@@ -48,7 +63,7 @@ app.add_middleware(
 async def health_check():
     return {
         "system": "MA Core Engine",
-        "version": "0.3.0",
+        "version": "0.5.0",
         "status": "ONLINE",
         "project": project_store.get_info()["name"],
     }
@@ -61,6 +76,27 @@ async def get_project_info():
         **info,
         "tag_count": tag_engine.get_snapshot()["count"],
     }
+
+
+@app.get("/api/scene")
+async def get_scene():
+    return {
+        "project": project_store.get_info()["name"],
+        "objects": project_store.load_or_seed_scene(),
+    }
+
+
+@app.put("/api/scene")
+async def save_scene(payload: SceneSaveRequest):
+    serialized = [obj.model_dump() for obj in payload.objects]
+    project_store.save_scene(serialized)
+    return {"status": "SAVED", "count": len(serialized)}
+
+
+@app.post("/api/scene/reset")
+async def reset_scene():
+    objects = project_store.reset_scene()
+    return {"status": "RESET", "objects": objects}
 
 
 @app.get("/api/tags")

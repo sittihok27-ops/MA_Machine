@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import TrendChart, { type TrendSample } from "./components/TrendChart";
+import Machine3DStudio from "./components/Machine3DStudio";
 
 type DataType = "BOOL" | "INT" | "FLOAT" | "STRING";
 
@@ -52,7 +53,7 @@ interface TagFormState {
 type ThemeMode = "light" | "dark";
 type AccentMode = "steel" | "orange";
 type DragTarget = "left" | "right" | "console" | null;
-type WorkspaceTab = "watch" | "trend" | "editor" | "alarms";
+type WorkspaceTab = "watch" | "trend" | "studio3d" | "editor" | "alarms";
 
 const API_BASE = "http://127.0.0.1:8000";
 const WS_URL = "ws://127.0.0.1:8000/ws/tags";
@@ -213,7 +214,7 @@ export default function App() {
   const [tags, setTags] = useState<TagItem[]>([]);
   const [trendBuffer, setTrendBuffer] = useState<TrendSample[]>([]);
   const [selectedTagId, setSelectedTagId] = useState<string>("CONV.SPEED_HZ");
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("watch");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("studio3d");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string>("--:--:--");
   const [speedInput, setSpeedInput] = useState<string>("35");
@@ -232,14 +233,14 @@ export default function App() {
       id: 1,
       time: clockNow(),
       level: "info",
-      message: "MA Machine Studio v0.4.0 initialized. Live Trend recorder ready.",
+      message: "MA Machine Studio v0.5.0 initialized. 3D Machine Builder ready.",
     },
   ]);
 
   /* Resizable Pane Dimensions */
-  const [leftWidth, setLeftWidth] = useState(220);
-  const [rightWidth, setRightWidth] = useState(292);
-  const [consoleHeight, setConsoleHeight] = useState(140);
+  const [leftWidth, setLeftWidth] = useState(215);
+  const [rightWidth, setRightWidth] = useState(280);
+  const [consoleHeight, setConsoleHeight] = useState(125);
   const [dragging, setDragging] = useState<DragTarget>(null);
 
   const prevOverheatRef = useRef(false);
@@ -344,7 +345,6 @@ export default function App() {
           setTags(data.tags);
           setLastSync(nowStr);
 
-          /* Record numeric values into Live Trend ring buffer (max 240 pts = 2 min) */
           const numericValues: Record<string, number> = {};
           for (const t of data.tags) {
             if ((t.data_type === "FLOAT" || t.data_type === "INT") && typeof t.value === "number") {
@@ -585,7 +585,6 @@ export default function App() {
       : "var(--status-run)";
 
   const unackedCount = alarms.filter((a) => !a.acknowledged || a.active).length;
-
   const numericTags = tags.filter((t) => t.data_type === "FLOAT" || t.data_type === "INT");
 
   const filteredTags = tags.filter((t) => {
@@ -671,6 +670,15 @@ export default function App() {
                   }}
                 >
                   <span>Live Trend</span>
+                </button>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    setActiveTab("studio3d");
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>3D Machine Studio</span>
                 </button>
                 <button
                   className="menu-item"
@@ -781,7 +789,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="menu-right mono">{projectName} — v0.4.0</div>
+        <div className="menu-right mono">{projectName} — v0.5.0</div>
       </nav>
 
       {/* 2. Compact Engineering Toolbar */}
@@ -824,6 +832,11 @@ export default function App() {
           <button className="tb-btn" onClick={() => setActiveTab("trend")} title="Open Live Trend">
             <IconTrend />
             <span>Trend</span>
+          </button>
+
+          <button className="tb-btn" onClick={() => setActiveTab("studio3d")} title="Open 3D Machine Studio">
+            <IconCube />
+            <span>3D Studio</span>
           </button>
 
           <button
@@ -894,6 +907,16 @@ export default function App() {
                   <span className="tree-meta mono run">REC</span>
                 </div>
                 <div
+                  className={`tree-node ${activeTab === "studio3d" ? "active" : ""}`}
+                  onClick={() => setActiveTab("studio3d")}
+                >
+                  <span className="tree-node-left">
+                    <IconCube />
+                    <span>3D Machine Studio</span>
+                  </span>
+                  <span className="tree-meta mono run">3D</span>
+                </div>
+                <div
                   className={`tree-node ${activeTab === "editor" ? "active" : ""}`}
                   onClick={() => setActiveTab("editor")}
                 >
@@ -914,13 +937,6 @@ export default function App() {
                   <span className={`tree-meta mono ${unackedCount > 0 ? "alm" : ""}`}>
                     {unackedCount}
                   </span>
-                </div>
-                <div className="tree-node disabled">
-                  <span className="tree-node-left">
-                    <IconCube />
-                    <span>3D Machine Studio</span>
-                  </span>
-                  <span className="tree-meta">P3</span>
                 </div>
               </div>
 
@@ -976,6 +992,13 @@ export default function App() {
             >
               <IconTrend />
               <span>Live Trend</span>
+            </button>
+            <button
+              className={`tab-btn ${activeTab === "studio3d" ? "active" : ""}`}
+              onClick={() => setActiveTab("studio3d")}
+            >
+              <IconCube />
+              <span>3D Machine Studio</span>
             </button>
             <button
               className={`tab-btn ${activeTab === "editor" ? "active" : ""}`}
@@ -1117,7 +1140,18 @@ export default function App() {
             />
           )}
 
-          {/* TAB 3: TAG EDITOR (.ma SQLITE) */}
+          {/* TAB 3: 3D MACHINE STUDIO */}
+          {activeTab === "studio3d" && (
+            <Machine3DStudio
+              apiBase={API_BASE}
+              projectName={projectName}
+              theme={theme}
+              tags={tags}
+              onLog={pushLog}
+            />
+          )}
+
+          {/* TAB 4: TAG EDITOR (.ma SQLITE) */}
           {activeTab === "editor" && (
             <>
               <div className="subbar">
@@ -1322,7 +1356,7 @@ export default function App() {
             </>
           )}
 
-          {/* TAB 4: ALARM SUMMARY */}
+          {/* TAB 5: ALARM SUMMARY */}
           {activeTab === "alarms" && (
             <div className="pane-scroll">
               <div className="subbar">

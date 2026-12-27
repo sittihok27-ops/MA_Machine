@@ -1,5 +1,7 @@
+import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 from app.core.models import DataType, Tag, TagQuality, default_value_for
 
 
@@ -12,9 +14,57 @@ DEFAULT_TAGS = [
     ("ALM.OVERHEAT", "Motor Overheat Alarm (>75°C)", "simulator", "SIM_M100", "BOOL", "", 0),
 ]
 
+DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
+    {
+        "id": "conv-01",
+        "type": "conveyor",
+        "name": "Main Belt Conveyor",
+        "position": [0.0, 0.0, 0.0],
+        "rotationY": 0.0,
+        "scale": [4.8, 1.0, 1.0],
+        "bindTag": "CONV.SPEED_HZ",
+    },
+    {
+        "id": "motor-01",
+        "type": "motor",
+        "name": "Main Drive Motor",
+        "position": [-2.1, 0.45, 0.92],
+        "rotationY": 0.0,
+        "scale": [1.0, 1.0, 1.0],
+        "bindTag": "MOTOR.TEMP_C",
+    },
+    {
+        "id": "vision-01",
+        "type": "vision_arch",
+        "name": "AI Vision Camera Station",
+        "position": [-0.65, 0.0, 0.0],
+        "rotationY": 0.0,
+        "scale": [1.0, 1.0, 1.0],
+        "bindTag": "QC.OK_COUNT",
+    },
+    {
+        "id": "laser-01",
+        "type": "laser_head",
+        "name": "Laser Marking Unit",
+        "position": [0.85, 0.0, 0.0],
+        "rotationY": 0.0,
+        "scale": [1.0, 1.0, 1.0],
+        "bindTag": "LASER.ENABLE",
+    },
+    {
+        "id": "pusher-01",
+        "type": "pusher",
+        "name": "Pneumatic Reject Pusher",
+        "position": [1.9, 0.72, -0.78],
+        "rotationY": 0.0,
+        "scale": [1.0, 1.0, 1.0],
+        "bindTag": "ALM.OVERHEAT",
+    },
+]
+
 
 class ProjectStore:
-    """จัดการไฟล์โปรเจกต์ .ma ด้วย SQLite"""
+    """จัดการไฟล์โปรเจกต์ .ma (Tags + 3D Machine Layout) ด้วย SQLite"""
 
     def __init__(self, file_path: str = "projects/Line01_Sim.ma") -> None:
         self.db_path = Path(file_path)
@@ -46,6 +96,14 @@ class ProjectStore:
                     data_type TEXT NOT NULL,
                     unit TEXT NOT NULL DEFAULT '',
                     writable INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scene_layout (
+                    id TEXT PRIMARY KEY,
+                    json_data TEXT NOT NULL
                 )
                 """
             )
@@ -119,6 +177,37 @@ class ProjectStore:
             cur = conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
             conn.commit()
             return cur.rowcount > 0
+
+    def load_or_seed_scene(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT json_data FROM scene_layout WHERE id = 'main'"
+            ).fetchone()
+            if row is None:
+                payload = json.dumps(DEFAULT_SCENE_OBJECTS, ensure_ascii=False)
+                conn.execute(
+                    "INSERT INTO scene_layout (id, json_data) VALUES ('main', ?)",
+                    (payload,),
+                )
+                conn.commit()
+                return [dict(item) for item in DEFAULT_SCENE_OBJECTS]
+            return json.loads(row["json_data"])
+
+    def save_scene(self, objects: list[dict[str, Any]]) -> None:
+        payload = json.dumps(objects, ensure_ascii=False)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO scene_layout (id, json_data) VALUES ('main', ?)
+                ON CONFLICT(id) DO UPDATE SET json_data = excluded.json_data
+                """,
+                (payload,),
+            )
+            conn.commit()
+
+    def reset_scene(self) -> list[dict[str, Any]]:
+        self.save_scene(DEFAULT_SCENE_OBJECTS)
+        return [dict(item) for item in DEFAULT_SCENE_OBJECTS]
 
     def get_info(self) -> dict[str, str]:
         return {

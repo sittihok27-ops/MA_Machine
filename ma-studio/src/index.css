@@ -1140,3 +1140,195 @@ body {
   fill: var(--text-muted);
   font-size: 10px;
 }
+/* =========================================================
+   v0.5 3D MACHINE STUDIO BUILDER STYLES
+   ========================================================= */
+.studio3d-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-surface);
+}
+
+.parts-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.parts-strip-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-right: 4px;
+  white-space: nowrap;
+}
+
+.studio3d-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.studio3d-viewport-wrap {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.studio3d-viewport {
+  width: 100%;
+  height: 100%;
+}
+
+.viewport-hud {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 10px;
+  padding: 3px 8px;
+  border-radius: 2px;
+  pointer-events: none;
+  opacity: 0.92;
+}
+
+.studio3d-inspector {
+  width: 228px;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.vec3-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.scene-list-head {
+  margin-top: 12px;
+  margin-bottom: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scene-list-item {
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-main);
+  padding: 4px 6px;
+  border-radius: 2px;
+  font-size: 11px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.scene-list-item:hover {
+  background: var(--bg-row-hover);
+}
+
+.scene-list-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+/* =========================================================
+   v0.6 3D SIMULATION & 2-AXIS LASER PATTERN PAD STYLES
+   ========================================================= */
+.mode-switch {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.inspector-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.inspector-tab-btn {
+  height: 26px;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.inspector-tab-btn:last-child {
+  border-right: none;
+}
+
+.inspector-tab-btn.active {
+  background: var(--bg-panel);
+  color: var(--accent);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.laser-pad-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 4px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+
+.laser-pad-svg {
+  display: block;
+  cursor: crosshair;
+  touch-action: none;
+  border: 1px solid var(--border);
+}
+
+.warn-badge {
+  margin-top: 4px;
+  padding: 3px 6px;
+  background: var(--status-alm-bg);
+  border: 1px solid var(--status-alm);
+  color: var(--status-alm);
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  border-radius: 2px;
+}

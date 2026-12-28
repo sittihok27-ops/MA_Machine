@@ -1,194 +1,109 @@
-import { type FormEvent, useEffect, useState } from "react";
-
-export interface ProjectFileItem {
-  name: string;
-  size_kb: number;
-  modified_at: string;
-  active: boolean;
+export interface ExampleProjectItem {
+  id: string;
+  filename: string;
+  title: string;
+  title_th: string;
+  desc: string;
+  desc_th: string;
+  badge: string;
+  part_count: number;
+  tag_count: number;
 }
 
 interface ProjectModalProps {
-  mode: "new" | "open" | "saveas" | null;
+  open: boolean;
   lang: "en" | "th";
-  currentProject: string;
-  projects: ProjectFileItem[];
+  examples: ExampleProjectItem[];
   busy: boolean;
   error: string;
   onClose: () => void;
-  onCreate: (name: string, template: "coupled_laser" | "blank") => void;
-  onOpen: (filename: string) => void;
-  onSaveAs: (newName: string) => void;
+  onSelectExample: (exampleId: string) => void;
+  onNewBlank: () => void;
+  onBrowseDisk: () => void;
 }
 
 export default function ProjectModal({
-  mode,
+  open,
   lang,
-  currentProject,
-  projects,
+  examples,
   busy,
   error,
   onClose,
-  onCreate,
-  onOpen,
-  onSaveAs,
+  onSelectExample,
+  onNewBlank,
+  onBrowseDisk,
 }: ProjectModalProps) {
-  const [nameInput, setNameInput] = useState("");
-  const [template, setTemplate] = useState<"coupled_laser" | "blank">("coupled_laser");
-
-  useEffect(() => {
-    if (mode === "new") {
-      setNameInput("Line02_Station");
-      setTemplate("coupled_laser");
-    } else if (mode === "saveas") {
-      const stem = currentProject.replace(/\.maproj$/i, "");
-      setNameInput(`${stem}_Copy`);
-    }
-  }, [mode, currentProject]);
-
-  if (!mode) return null;
-
-  const title =
-    mode === "new"
-      ? lang === "th"
-        ? "สร้างโปรเจกต์ใหม่ (.maproj)"
-        : "New Project (.maproj)"
-      : mode === "open"
-      ? lang === "th"
-        ? "เปิดโปรเจกต์ (.maproj)"
-        : "Open Project (.maproj)"
-      : lang === "th"
-      ? "บันทึกเป็นไฟล์ใหม่ (Save As .maproj)"
-      : "Save Project As (.maproj)";
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!nameInput.trim()) return;
-    if (mode === "new") onCreate(nameInput.trim(), template);
-    else if (mode === "saveas") onSaveAs(nameInput.trim());
-  };
+  if (!open) return null;
 
   return (
     <div className="proj-modal-backdrop" onClick={onClose}>
-      <div className="proj-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="proj-modal wide" onClick={(e) => e.stopPropagation()}>
         <div className="proj-modal-head">
-          <span>{title}</span>
+          <span>
+            {lang === "th"
+              ? "คลังตัวอย่างโปรเจกต์ (.maproj Examples)"
+              : "Built-in Example Projects (.maproj)"}
+          </span>
           <button className="pane-close-btn" onClick={onClose} title="Close">
             ×
           </button>
         </div>
 
         <div className="proj-modal-body">
-          {mode === "open" ? (
-            <>
-              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                {lang === "th"
-                  ? "เลือกไฟล์ .maproj ในโฟลเดอร์ projects/ เพื่อสลับทั้ง Tag, 3D, คำสั่ง และลายเลเซอร์:"
-                  : "Select a .maproj file from projects/ to switch Tags, 3D layout, Logic & Laser job:"}
-              </div>
+          <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+            {lang === "th"
+              ? "เลือกโปรเจกต์ตัวอย่างเพื่อทดลองจำลองหรือศึกษาการผูก Tag — หากต้องการสร้างเครื่องจักรเองตั้งแต่ศูนย์ กด 'เริ่มจากฉากเปล่า' ด้านล่าง"
+              : "Pick an example station to test or learn from. To build your own machine from scratch, start a blank project below."}
+          </div>
 
-              <div className="proj-list">
-                {projects.length === 0 ? (
-                  <div style={{ padding: 14, textAlign: "center", fontSize: 11, color: "var(--text-muted)" }}>
-                    {lang === "th" ? "ไม่พบไฟล์โปรเจกต์" : "No .maproj files found."}
+          <div className="example-card-list">
+            {examples.length === 0 ? (
+              <div style={{ padding: 16, textAlign: "center", fontSize: 11, color: "var(--text-muted)" }}>
+                {lang === "th" ? "กำลังโหลดรายการตัวอย่าง..." : "Loading examples..."}
+              </div>
+            ) : (
+              examples.map((ex) => (
+                <button
+                  key={ex.id}
+                  className="example-card"
+                  disabled={busy}
+                  onClick={() => onSelectExample(ex.id)}
+                >
+                  <div className="example-card-top">
+                    <span className="example-card-title">
+                      {lang === "th" ? ex.title_th : ex.title}
+                    </span>
+                    <span className="proj-active-badge mono">{ex.badge}</span>
                   </div>
-                ) : (
-                  projects.map((p) => (
-                    <button
-                      key={p.name}
-                      className={`proj-list-item ${p.active ? "active" : ""}`}
-                      disabled={busy}
-                      onClick={() => onOpen(p.name)}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span className="mono" style={{ fontWeight: 700 }}>
-                          {p.name}
-                        </span>
-                        {p.active && <span className="proj-active-badge mono">OPEN</span>}
-                      </div>
-                      <span className="mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                        {p.size_kb} KB · {p.modified_at}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-
-              {error && <div className="form-error">{error}</div>}
-
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button className="eng-btn sm" onClick={onClose}>
-                  {lang === "th" ? "ปิด" : "Close"}
-                </button>
-              </div>
-            </>
-          ) : (
-            <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div className="form-field">
-                <label>{lang === "th" ? "ชื่อไฟล์โปรเจกต์" : "Project File Name"}</label>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <input
-                    className="eng-input mono"
-                    autoFocus
-                    placeholder="e.g. Line02_Laser"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                  />
-                  <span className="mono" style={{ fontSize: 11, color: "var(--accent)", fontWeight: 700 }}>
-                    .maproj
-                  </span>
-                </div>
-              </div>
-
-              {mode === "new" && (
-                <div className="form-field">
-                  <label>{lang === "th" ? "แม่แบบเริ่มต้น (Template)" : "Starting Template"}</label>
-                  <div className="btn-pair">
-                    <button
-                      type="button"
-                      className={`eng-btn sm ${template === "coupled_laser" ? "primary" : ""}`}
-                      onClick={() => setTemplate("coupled_laser")}
-                    >
-                      {lang === "th" ? "ชุดสายพาน+เลเซอร์" : "Conveyor + Laser"}
-                    </button>
-                    <button
-                      type="button"
-                      className={`eng-btn sm ${template === "blank" ? "primary" : ""}`}
-                      onClick={() => setTemplate("blank")}
-                    >
-                      {lang === "th" ? "ฉาก 3D ว่างเปล่า" : "Blank 3D Scene"}
-                    </button>
+                  <div className="example-card-desc">
+                    {lang === "th" ? ex.desc_th : ex.desc}
                   </div>
-                </div>
-              )}
-
-              <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                {lang === "th"
-                  ? "ไฟล์ .maproj 1 ไฟล์ จะเก็บครบทั้ง Tag, โครงสร้าง 3D, ล็อก Mate, บล็อกคำสั่ง, โค้ด และลายเลเซอร์"
-                  : "A single .maproj file stores Tags, 3D scene, Mate links, Logic rules, Script & Laser pattern."}
-              </div>
-
-              {error && <div className="form-error">{error}</div>}
-
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                <button type="button" className="eng-btn sm" onClick={onClose}>
-                  {lang === "th" ? "ยกเลิก" : "Cancel"}
+                  <div className="example-card-meta mono">
+                    <span>{ex.filename}</span>
+                    <span>
+                      {ex.part_count} 3D parts · {ex.tag_count} tags
+                    </span>
+                  </div>
                 </button>
-                <button type="submit" className="eng-btn sm primary" disabled={busy || !nameInput.trim()}>
-                  {busy
-                    ? lang === "th"
-                      ? "กำลังบันทึก..."
-                      : "Working..."
-                    : mode === "new"
-                    ? lang === "th"
-                      ? "สร้างโปรเจกต์"
-                      : "Create .maproj"
-                    : lang === "th"
-                    ? "บันทึกเป็นไฟล์ใหม่"
-                    : "Save As"}
-                </button>
-              </div>
-            </form>
-          )}
+              ))
+            )}
+          </div>
+
+          {error && <div className="form-error">{error}</div>}
+
+          <div className="example-modal-footer">
+            <div style={{ display: "flex", gap: 6 }}>
+              <button className="eng-btn sm primary" disabled={busy} onClick={onNewBlank}>
+                + {lang === "th" ? "เริ่มจากฉากเปล่า (0 ชิ้น)" : "New Blank Project"}
+              </button>
+              <button className="eng-btn sm" disabled={busy} onClick={onBrowseDisk}>
+                {lang === "th" ? "เปิดไฟล์จากเครื่อง..." : "Browse Folder..."}
+              </button>
+            </div>
+            <button className="eng-btn sm" onClick={onClose}>
+              {lang === "th" ? "ปิด" : "Close"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

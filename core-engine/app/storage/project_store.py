@@ -1,9 +1,12 @@
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 from typing import Any
 from app.core.models import DataType, Tag, TagQuality, default_value_for
 
@@ -19,13 +22,13 @@ DEFAULT_TAGS = [
     ("LASER.ENABLE", "Laser Marking Enable", "simulator", "SIM_D300", "BOOL", "", 1),
 ]
 
-# เซ็นเซอร์และสถานะ 3D (สร้างเพิ่มให้อัตโนมัติแม้เปิดไฟล์โปรเจกต์เดิม)
 SENSOR_SYSTEM_TAGS = [
     ("SENS.PHOTO_1", "3D Photoelectric Sensor", "simulator", "SIM_X0", "BOOL", "", 1),
     ("SENS.METAL_1", "3D Inductive Metal Sensor", "simulator", "SIM_X1", "BOOL", "", 1),
     ("LASER.FIRING", "3D Laser Beam Firing", "simulator", "SIM_Y0", "BOOL", "", 1),
 ]
 
+# พิกัดมอเตอร์+สายพานไทมิ่งตั้งฉากตรงศูนย์เพลาเป๊ะ (มอเตอร์วางบนพื้น y=0 ต่อพูลเลย์ล่าง y=0.20 ขึ้นเพลาลูกกลิ้ง y=0.75)
 DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
     {
         "id": "conv-01",
@@ -43,8 +46,8 @@ DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
         "id": "motor-01",
         "type": "motor",
         "name": "Main Drive Motor",
-        "position": [-2.1, 0.45, 0.92],
-        "rotationY": 0.0,
+        "position": [-2.3, 0.0, 0.88],
+        "rotationY": 90.0,
         "scale": [1.0, 1.0, 1.0],
         "bindTag": "MOTOR.TEMP_C",
         "parentId": "conv-01",
@@ -52,9 +55,9 @@ DEFAULT_SCENE_OBJECTS: list[dict[str, Any]] = [
     {
         "id": "belt-01",
         "type": "drive_belt",
-        "name": "Main Drive Belt",
-        "position": [-2.1, 0.62, 0.62],
-        "rotationY": 90.0,
+        "name": "Timing Pulley & Belt",
+        "position": [-2.3, 0.08, 0.52],
+        "rotationY": 0.0,
         "scale": [1.0, 1.0, 1.0],
         "bindTag": "CONV.SPEED_HZ",
         "parentId": "conv-01",
@@ -123,6 +126,196 @@ DEFAULT_WORKSPACE: dict[str, Any] = {
     },
 }
 
+EXAMPLE_PROJECTS: dict[str, dict[str, Any]] = {
+    "conveyor_laser": {
+        "id": "conveyor_laser",
+        "filename": "01_Conveyor_Laser_Marking.maproj",
+        "title": "Conveyor + 2-Axis Laser Marking",
+        "title_th": "สายพานลำเลียง + เลเซอร์มาร์ก 2 แกน",
+        "desc": "Full coupled conveyor station with motor, vertical timing belt drive, AI vision camera, photo sensor, and 2-axis laser marker.",
+        "desc_th": "สถานีสายพานครบชุด ต่อมอเตอร์+สายพานไทมิ่งตรงศูนย์ กล้อง AI เซ็นเซอร์ลำแสง และหัวเลเซอร์ 2 แกน",
+        "badge": "LASER + VISION",
+        "tags": DEFAULT_TAGS + SENSOR_SYSTEM_TAGS,
+        "scene": DEFAULT_SCENE_OBJECTS,
+        "workspace": DEFAULT_WORKSPACE,
+    },
+    "metal_sorting": {
+        "id": "metal_sorting",
+        "filename": "02_Metal_Sorting_Line.maproj",
+        "title": "Inductive Metal Sorting Line",
+        "title_th": "สายพานคัดแยกชิ้นงานโลหะอัตโนมัติ",
+        "desc": "Uses Inductive PNP sensor to detect aluminum/steel parts and automatically trigger the pneumatic reject pusher via Visual Rule.",
+        "desc_th": "ใช้เซ็นเซอร์ Inductive PNP ตรวจจับชิ้นงานโลหะ แล้วสั่งกระบอกลมดีดออกอัตโนมัติผ่านบล็อกคำสั่ง",
+        "badge": "SENSOR + LOGIC",
+        "tags": DEFAULT_TAGS + SENSOR_SYSTEM_TAGS,
+        "scene": [
+            {
+                "id": "conv-sort",
+                "type": "conveyor",
+                "name": "Sorting Belt Conveyor",
+                "position": [0.0, 0.0, 0.0],
+                "rotationY": 0.0,
+                "scale": [5.2, 1.0, 1.0],
+                "bindTag": "CONV.SPEED_HZ",
+                "parentId": None,
+                "driveMotorId": "motor-sort",
+                "driveCouplingId": "belt-sort",
+            },
+            {
+                "id": "motor-sort",
+                "type": "motor",
+                "name": "Conveyor Drive Motor",
+                "position": [-2.5, 0.0, 0.88],
+                "rotationY": 90.0,
+                "scale": [1.0, 1.0, 1.0],
+                "bindTag": "MOTOR.TEMP_C",
+                "parentId": "conv-sort",
+            },
+            {
+                "id": "belt-sort",
+                "type": "drive_belt",
+                "name": "Timing Pulley & Belt",
+                "position": [-2.5, 0.08, 0.52],
+                "rotationY": 0.0,
+                "scale": [1.0, 1.0, 1.0],
+                "bindTag": "CONV.SPEED_HZ",
+                "parentId": "conv-sort",
+            },
+            {
+                "id": "ind-01",
+                "type": "inductive_sensor",
+                "name": "Metal Detector PNP",
+                "position": [0.2, 0.78, 0.52],
+                "rotationY": 0.0,
+                "scale": [1.0, 1.0, 1.0],
+                "bindTag": "SENS.METAL_1",
+                "parentId": "conv-sort",
+            },
+            {
+                "id": "pusher-sort",
+                "type": "pusher",
+                "name": "Metal Reject Pusher",
+                "position": [0.85, 0.72, -0.78],
+                "rotationY": 0.0,
+                "scale": [1.0, 1.0, 1.0],
+                "bindTag": "",
+                "parentId": "conv-sort",
+            },
+            {
+                "id": "cab-sort",
+                "type": "control_box",
+                "name": "PLC Control Cabinet",
+                "position": [-2.6, 0.0, -1.4],
+                "rotationY": 0.0,
+                "scale": [1.0, 1.0, 1.0],
+                "bindTag": "SYS.RUN_CMD",
+                "parentId": None,
+            },
+        ],
+        "workspace": {
+            "rules": [
+                {
+                    "id": "rule-metal-push",
+                    "name": "Metal Detected -> Extend Pusher",
+                    "enabled": True,
+                    "whenSource": "SENS.METAL_1",
+                    "whenOp": "==",
+                    "whenValue": "1",
+                    "doAction": "pusher_push",
+                    "doTagId": "",
+                    "doTagValue": "",
+                }
+            ],
+            "scriptCode": "",
+            "scriptLoopEnabled": False,
+            "simConfig": {
+                **DEFAULT_WORKSPACE["simConfig"],
+                "wpMaterial": "steel",
+                "targetQty": 8,
+            },
+        },
+    },
+    "motor_bench": {
+        "id": "motor_bench",
+        "filename": "03_Motor_Thermal_Testbench.maproj",
+        "title": "3-Phase Motor & PLC Testbench",
+        "title_th": "แท่นทดสอบมอเตอร์ 3 เฟส + ระบบป้องกันความร้อน",
+        "desc": "Standalone motor test station with PLC cabinet, safety guard, and overheat auto-pause logic (>= 75°C).",
+        "desc_th": "แท่นทดสอบมอเตอร์เดี่ยวพร้อมตู้ไฟ PLC รั้วนิรภัย และคำสั่งหยุดระบบอัตโนมัติเมื่ออุณหภูมิมอเตอร์ถึง 75°C",
+        "badge": "MOTOR + ALARM",
+        "tags": [
+            ("SYS.RUN_CMD", "Motor Start Command", "simulator", "SIM_M0", "BOOL", "", 1),
+            ("CONV.SPEED_HZ", "Inverter Frequency", "simulator", "SIM_D100", "FLOAT", "Hz", 1),
+            ("MOTOR.TEMP_C", "Motor Winding Temp", "simulator", "SIM_D102", "FLOAT", "°C", 0),
+            ("ALM.OVERHEAT", "Overheat Trip (>75°C)", "simulator", "SIM_M100", "BOOL", "", 0),
+        ],
+        "scene": [
+            {
+                "id": "base-01",
+                "type": "frame_block",
+                "name": "Steel Test Bench",
+                "position": [0.0, 0.0, 0.0],
+                "rotationY": 0.0,
+                "scale": [1.8, 0.75, 1.1],
+                "bindTag": "",
+                "parentId": None,
+            },
+            {
+                "id": "motor-bench",
+                "type": "motor",
+                "name": "3-Phase Test Motor",
+                "position": [0.0, 0.75, 0.0],
+                "rotationY": 0.0,
+                "scale": [1.3, 1.3, 1.3],
+                "bindTag": "MOTOR.TEMP_C",
+                "parentId": "base-01",
+            },
+            {
+                "id": "guard-01",
+                "type": "safety_guard",
+                "name": "Front Safety Guard",
+                "position": [0.0, 0.0, 1.15],
+                "rotationY": 0.0,
+                "scale": [2.2, 1.5, 1.0],
+                "bindTag": "",
+                "parentId": None,
+            },
+            {
+                "id": "cab-bench",
+                "type": "control_box",
+                "name": "Inverter & PLC Cabinet",
+                "position": [-1.8, 0.0, -0.4],
+                "rotationY": 20.0,
+                "scale": [1.0, 1.0, 1.0],
+                "bindTag": "SYS.RUN_CMD",
+                "parentId": None,
+            },
+        ],
+        "workspace": {
+            "rules": [
+                {
+                    "id": "rule-overheat",
+                    "name": "Overheat >= 75°C -> Pause",
+                    "enabled": True,
+                    "whenSource": "MOTOR.TEMP_C",
+                    "whenOp": ">=",
+                    "whenValue": "75",
+                    "doAction": "sim_pause",
+                    "doTagId": "",
+                    "doTagValue": "",
+                }
+            ],
+            "scriptCode": "",
+            "scriptLoopEnabled": False,
+            "simConfig": {
+                **DEFAULT_WORKSPACE["simConfig"],
+                "strictPhysics": False,
+                "targetQty": 0,
+            },
+        },
+    },
+}
+
 
 def sanitize_project_filename(raw_name: str) -> str:
     clean = raw_name.strip()
@@ -136,15 +329,58 @@ def sanitize_project_filename(raw_name: str) -> str:
     return f"{clean}{PROJECT_EXT}"
 
 
+def open_native_file_dialog(
+    mode: str,
+    initial_dir: str,
+    default_name: str = "Untitled.maproj",
+) -> str | None:
+    safe_dir = initial_dir if Path(initial_dir).exists() else str(Path.home())
+    if mode == "open":
+        py_code = (
+            "import tkinter as tk; from tkinter import filedialog; "
+            "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+            f"p = filedialog.askopenfilename("
+            f"title='Open MA Project (.maproj)', "
+            f"initialdir={safe_dir!r}, "
+            "filetypes=[('MA Project Files', '*.maproj'), ('Legacy MA Files', '*.ma'), ('All Files', '*.*')]); "
+            "r.destroy(); print(p or '')"
+        )
+    else:
+        py_code = (
+            "import tkinter as tk; from tkinter import filedialog; "
+            "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+            f"p = filedialog.asksaveasfilename("
+            f"title='Save MA Project As (.maproj)', "
+            f"initialdir={safe_dir!r}, "
+            f"initialfile={default_name!r}, "
+            "defaultextension='.maproj', "
+            "filetypes=[('MA Project Files', '*.maproj')]); "
+            "r.destroy(); print(p or '')"
+        )
+
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    res = subprocess.run(
+        [sys.executable, "-c", py_code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    chosen = res.stdout.strip()
+    return chosen if chosen else None
+
+
 class ProjectStore:
-    """จัดการไฟล์โปรเจกต์ .maproj (Tags + 3D Layout + Logic + Script + Sim Config) ในไฟล์เดียว"""
+    """จัดการไฟล์โปรเจกต์ .maproj และคลังชิ้นส่วนสร้างเองของผู้ใช้ (User Custom Parts Library)"""
 
     def __init__(self, file_path: str = "projects/Line01_Sim.maproj") -> None:
         target = Path(file_path)
-        self.projects_dir = target.parent
+        self.projects_dir = target.parent.resolve()
         self.projects_dir.mkdir(parents=True, exist_ok=True)
+        self.examples_dir = self.projects_dir / "examples"
+        self.examples_dir.mkdir(parents=True, exist_ok=True)
+        self.user_library_path = self.projects_dir / "user_parts_library.json"
 
-        # รองรับการอัปเกรดอัตโนมัติจากไฟล์เก่า .ma -> .maproj โดยไม่ลบของเดิม
         if target.suffix.lower() == ".ma":
             migrated = target.with_suffix(PROJECT_EXT)
             if not migrated.exists() and target.exists():
@@ -153,8 +389,11 @@ class ProjectStore:
         elif target.suffix.lower() != PROJECT_EXT:
             target = target.with_suffix(PROJECT_EXT)
 
-        self.db_path = target
-        self._init_schema()
+        self.db_path = target.resolve()
+        self.is_unsaved = False
+        self.is_example = False
+        self.display_name = self.db_path.name
+        self._init_schema(self.db_path)
 
     def _connect(self, path: Path | None = None) -> sqlite3.Connection:
         conn = sqlite3.connect(path or self.db_path)
@@ -207,17 +446,228 @@ class ProjectStore:
             )
             conn.execute(
                 "INSERT OR REPLACE INTO project_meta (key, value) VALUES (?, ?)",
-                ("format_version", "1.1"),
+                ("format_version", "2.1"),
             )
             conn.commit()
 
+    def _is_initialized(self, conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT value FROM project_meta WHERE key = 'initialized'"
+        ).fetchone()
+        return row is not None and row["value"] == "1"
+
     # ------------------------------------------------------------------
-    # Project File Management (.maproj)
+    # v2.1 Custom User Parts & Custom Categories Library (Global across projects)
     # ------------------------------------------------------------------
+    def _read_library_file(self) -> dict[str, Any]:
+        if not self.user_library_path.exists():
+            return {"categories": [], "parts": []}
+        try:
+            data = json.loads(self.user_library_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return {"categories": [], "parts": []}
+            return {
+                "categories": data.get("categories", []) if isinstance(data.get("categories"), list) else [],
+                "parts": data.get("parts", []) if isinstance(data.get("parts"), list) else [],
+            }
+        except Exception:
+            return {"categories": [], "parts": []}
+
+    def _write_library_file(self, data: dict[str, Any]) -> None:
+        self.user_library_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def get_custom_library(self) -> dict[str, Any]:
+        return self._read_library_file()
+
+    def upsert_custom_part(self, part: dict[str, Any]) -> dict[str, Any]:
+        lib = self._read_library_file()
+        part_id = str(part.get("id") or f"custom-{datetime.now().strftime('%Y%m%d%H%M%S')}")
+        cat_id = str(part.get("category") or "structure").strip()
+        cat_label = str(part.get("categoryLabel") or "").strip()
+
+        # ถ้าผู้ใช้ตั้งชื่อหมวดหมู่ใหม่ที่ไม่ใช่ 6 หมวดมาตรฐาน ให้บันทึกหมวดนั้นลงคลังอัตโนมัติ
+        builtin_cats = {"workpiece", "machining", "conveyor", "drive", "sensor", "structure"}
+        if cat_id not in builtin_cats:
+            existing_cat = next((c for c in lib["categories"] if c.get("id") == cat_id), None)
+            if existing_cat:
+                if cat_label:
+                    existing_cat["label"] = cat_label
+            else:
+                lib["categories"].append({"id": cat_id, "label": cat_label or cat_id})
+
+        record = {
+            "id": part_id,
+            "baseType": str(part.get("baseType") or "frame_block"),
+            "name": str(part.get("name") or "Custom Part").strip(),
+            "desc": str(part.get("desc") or "").strip(),
+            "category": cat_id,
+            "categoryLabel": cat_label,
+            "defaultScale": part.get("defaultScale") or [1.0, 1.0, 1.0],
+            "defaultTag": str(part.get("defaultTag") or ""),
+            "behaviors": part.get("behaviors") if isinstance(part.get("behaviors"), list) else [],
+            "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+        idx = next((i for i, p in enumerate(lib["parts"]) if p.get("id") == part_id), -1)
+        if idx >= 0:
+            lib["parts"][idx] = record
+        else:
+            lib["parts"].append(record)
+
+        self._write_library_file(lib)
+        return record
+
+    def delete_custom_part(self, part_id: str) -> bool:
+        lib = self._read_library_file()
+        before = len(lib["parts"])
+        lib["parts"] = [p for p in lib["parts"] if p.get("id") != part_id]
+        if len(lib["parts"]) == before:
+            return False
+
+        # ลบหมวดหมู่ที่ผู้ใช้สร้างเองถ้าไม่เหลือชิ้นส่วนข้างในแล้ว
+        used_cats = {p.get("category") for p in lib["parts"]}
+        lib["categories"] = [c for c in lib["categories"] if c.get("id") in used_cats]
+        self._write_library_file(lib)
+        return True
+
+    # ------------------------------------------------------------------
+    # New Blank Project (0 Parts, 0 Tags)
+    # ------------------------------------------------------------------
+    def new_blank_project(self) -> None:
+        draft_path = self.projects_dir / ".untitled_draft.maproj"
+        if draft_path.exists():
+            draft_path.unlink()
+
+        self.db_path = draft_path
+        self.is_unsaved = True
+        self.is_example = False
+        self.display_name = "Untitled.maproj"
+        self._init_schema(draft_path)
+
+        with self._connect(draft_path) as conn:
+            conn.execute("DELETE FROM tags")
+            conn.execute(
+                "INSERT OR REPLACE INTO scene_layout (id, json_data) VALUES ('main', '[]')"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO workspace_state (id, json_data) VALUES ('main', ?)",
+                (json.dumps(DEFAULT_WORKSPACE, ensure_ascii=False),),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('project_name', 'Untitled.maproj')"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('initialized', '1')"
+            )
+            conn.commit()
+
+    def open_file_path(self, file_path: str) -> Path:
+        target = Path(file_path).resolve()
+        if not target.exists():
+            raise FileNotFoundError(f"Project file not found: {target}")
+        raw_head = target.read_bytes()[:16]
+        if len(raw_head) < 16 or raw_head != b"SQLite format 3\x00":
+            raise ValueError("Selected file is not a valid .maproj project file.")
+
+        self.db_path = target
+        self.is_unsaved = False
+        self.is_example = False
+        self.display_name = target.name
+        self._init_schema(target)
+        return target
+
+    def save_as_file_path(self, file_path: str) -> Path:
+        target = Path(file_path)
+        if target.suffix.lower() != PROJECT_EXT:
+            target = target.with_suffix(PROJECT_EXT)
+        target = target.resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        if target != self.db_path.resolve():
+            shutil.copy2(self.db_path, target)
+
+        self.db_path = target
+        self.is_unsaved = False
+        self.is_example = False
+        self.display_name = target.name
+        self._init_schema(target)
+        with self._connect(target) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('project_name', ?)",
+                (target.name,),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('initialized', '1')"
+            )
+            conn.commit()
+        return target
+
+    def list_examples(self) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for ex in EXAMPLE_PROJECTS.values():
+            result.append(
+                {
+                    "id": ex["id"],
+                    "filename": ex["filename"],
+                    "title": ex["title"],
+                    "title_th": ex["title_th"],
+                    "desc": ex["desc"],
+                    "desc_th": ex["desc_th"],
+                    "badge": ex["badge"],
+                    "part_count": len(ex["scene"]),
+                    "tag_count": len(ex["tags"]),
+                }
+            )
+        return result
+
+    def open_example(self, example_id: str) -> Path:
+        ex = EXAMPLE_PROJECTS.get(example_id)
+        if not ex:
+            raise KeyError(f"Unknown example project: {example_id}")
+
+        target = (self.examples_dir / ex["filename"]).resolve()
+        if target.exists():
+            target.unlink()
+
+        self.db_path = target
+        self.is_unsaved = False
+        self.is_example = True
+        self.display_name = ex["filename"]
+        self._init_schema(target)
+
+        with self._connect(target) as conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO tags (id, name, driver, address, data_type, unit, writable)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                ex["tags"],
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO scene_layout (id, json_data) VALUES ('main', ?)",
+                (json.dumps(ex["scene"], ensure_ascii=False),),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO workspace_state (id, json_data) VALUES ('main', ?)",
+                (json.dumps(ex["workspace"], ensure_ascii=False),),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('project_name', ?)",
+                (ex["filename"],),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('initialized', '1')"
+            )
+            conn.commit()
+        return target
+
     def list_projects(self) -> list[dict[str, Any]]:
         self.projects_dir.mkdir(parents=True, exist_ok=True)
         files = sorted(
-            self.projects_dir.glob(f"*{PROJECT_EXT}"),
+            [p for p in self.projects_dir.glob(f"*{PROJECT_EXT}") if not p.name.startswith(".")],
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
@@ -230,7 +680,7 @@ class ProjectStore:
                     "name": f.name,
                     "size_kb": round(stat.st_size / 1024, 1),
                     "modified_at": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
-                    "active": f.resolve() == active_resolved,
+                    "active": (not self.is_unsaved) and f.resolve() == active_resolved,
                 }
             )
         return items
@@ -238,63 +688,7 @@ class ProjectStore:
     def switch_project(self, filename: str) -> Path:
         safe_name = Path(filename).name
         target = self.projects_dir / safe_name
-        if not target.exists():
-            raise FileNotFoundError(f"Project file not found: {safe_name}")
-        self.db_path = target
-        self._init_schema()
-        return self.db_path
-
-    def create_project(self, name: str, template: str = "coupled_laser") -> Path:
-        filename = sanitize_project_filename(name)
-        target = self.projects_dir / filename
-        if target.exists():
-            raise FileExistsError(f"Project already exists: {filename}")
-
-        self.db_path = target
-        self._init_schema(target)
-
-        scene_seed = [] if template == "blank" else [dict(item) for item in DEFAULT_SCENE_OBJECTS]
-        with self._connect(target) as conn:
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO tags (id, name, driver, address, data_type, unit, writable)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                DEFAULT_TAGS + SENSOR_SYSTEM_TAGS,
-            )
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO scene_layout (id, json_data) VALUES ('main', ?)
-                """,
-                (json.dumps(scene_seed, ensure_ascii=False),),
-            )
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO workspace_state (id, json_data) VALUES ('main', ?)
-                """,
-                (json.dumps(DEFAULT_WORKSPACE, ensure_ascii=False),),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('project_name', ?)",
-                (filename,),
-            )
-            conn.commit()
-        return target
-
-    def save_as_project(self, new_name: str) -> Path:
-        filename = sanitize_project_filename(new_name)
-        target = self.projects_dir / filename
-        if target.resolve() != self.db_path.resolve():
-            shutil.copy2(self.db_path, target)
-        self.db_path = target
-        self._init_schema(target)
-        with self._connect(target) as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('project_name', ?)",
-                (filename,),
-            )
-            conn.commit()
-        return target
+        return self.open_file_path(str(target))
 
     def read_project_bytes(self) -> bytes:
         return self.db_path.read_bytes()
@@ -305,7 +699,6 @@ class ProjectStore:
 
         safe_name = sanitize_project_filename(filename)
         target = self.projects_dir / safe_name
-        # ถ้าชื่อซ้ำ เติมเวลาต่อท้ายเพื่อไม่ทับไฟล์เดิม
         if target.exists():
             stem = target.stem
             safe_name = f"{stem}_{datetime.now().strftime('%H%M%S')}{PROJECT_EXT}"
@@ -313,43 +706,34 @@ class ProjectStore:
 
         target.write_bytes(raw_bytes)
         try:
-            self._init_schema(target)
-            with self._connect(target) as conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('project_name', ?)",
-                    (safe_name,),
-                )
-                conn.commit()
+            return self.open_file_path(str(target))
         except Exception:
             target.unlink(missing_ok=True)
             raise ValueError("Corrupted .maproj project file.")
 
-        self.db_path = target
-        return target
-
-    # ------------------------------------------------------------------
-    # Tags, Scene & Workspace Data
-    # ------------------------------------------------------------------
     def load_or_seed_tags(self) -> list[Tag]:
         with self._connect() as conn:
-            count = conn.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
-            if count == 0:
+            if not self._is_initialized(conn):
+                count = conn.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
+                if count == 0:
+                    conn.executemany(
+                        """
+                        INSERT INTO tags (id, name, driver, address, data_type, unit, writable)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        DEFAULT_TAGS,
+                    )
                 conn.executemany(
                     """
-                    INSERT INTO tags (id, name, driver, address, data_type, unit, writable)
+                    INSERT OR IGNORE INTO tags (id, name, driver, address, data_type, unit, writable)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    DEFAULT_TAGS,
+                    SENSOR_SYSTEM_TAGS,
                 )
-
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO tags (id, name, driver, address, data_type, unit, writable)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                SENSOR_SYSTEM_TAGS,
-            )
-            conn.commit()
+                conn.execute(
+                    "INSERT OR REPLACE INTO project_meta (key, value) VALUES ('initialized', '1')"
+                )
+                conn.commit()
 
             rows = conn.execute("SELECT * FROM tags ORDER BY rowid ASC").fetchall()
 
@@ -430,6 +814,10 @@ class ProjectStore:
             )
             conn.commit()
 
+    def clear_scene(self) -> list[dict[str, Any]]:
+        self.save_scene([])
+        return []
+
     def reset_scene(self) -> list[dict[str, Any]]:
         self.save_scene(DEFAULT_SCENE_OBJECTS)
         return [dict(item) for item in DEFAULT_SCENE_OBJECTS]
@@ -471,8 +859,15 @@ class ProjectStore:
             )
             conn.commit()
 
-    def get_info(self) -> dict[str, str]:
+    def get_dialog_initial_dir(self) -> str:
+        if not self.is_unsaved and not self.is_example and self.db_path.parent.exists():
+            return str(self.db_path.parent)
+        return str(self.projects_dir)
+
+    def get_info(self) -> dict[str, Any]:
         return {
-            "name": self.db_path.name,
-            "path": str(self.db_path.resolve()),
+            "name": self.display_name,
+            "path": "" if self.is_unsaved else str(self.db_path.resolve()),
+            "is_unsaved": self.is_unsaved,
+            "is_example": self.is_example,
         }

@@ -1,4 +1,5 @@
 import {
+  type FormEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
@@ -12,15 +13,26 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 import {
   CONVEYOR_TYPES,
   COUPLING_TYPES,
+  DESPAWNER_TYPES,
   MOTOR_TYPES,
+  PART_CATEGORIES,
   SENSOR_TYPES,
+  SPAWNER_TYPES,
+  cloneBehavior,
+  createDefaultBehavior,
+  getEffectiveBehaviors,
   getPartBlueprint,
+  type CustomCategoryItem,
+  type CustomPartItem,
+  type PartBehavior,
   type PartBlueprint,
   type SceneObjectItem,
 } from "../studio3d/catalog";
 import { buildPartGroup } from "../studio3d/geometry";
 import AssetDrawer from "../studio3d/AssetDrawer";
+import BehaviorBlocks from "../studio3d/BehaviorBlocks";
 import LogicPanel from "../studio3d/LogicPanel";
+import { BehaviorRuntime } from "../studio3d/behaviorRuntime";
 import {
   SCRIPT_SNIPPETS,
   compileUserScript,
@@ -58,7 +70,7 @@ type StudioMode = "edit" | "simulate";
 type GizmoMode = "translate" | "rotate" | "scale";
 type LaserMode = "stop_mark" | "fly_track";
 type PatternPreset = "square" | "circle" | "cross" | "zigzag" | "custom";
-type InspectorTab = "object" | "workpiece" | "laser" | "logic";
+type InspectorTab = "object" | "blocks" | "laser" | "logic";
 type WorkpieceMaterial = "cardboard" | "aluminum" | "steel";
 type EndOfBeltBehavior = "despawn" | "hold";
 
@@ -79,9 +91,12 @@ interface SimStats {
   marked: number;
   done: number;
   oobCount: number;
+  activeCustomParts: number;
+  collectedCustomParts: number;
   phase: string;
   driveWarning: string | null;
   activeSensors: string[];
+  activeTools: string[];
   firedRuleIds: string[];
 }
 
@@ -117,6 +132,18 @@ interface DragSnapshot {
   }[];
 }
 
+interface CustomPartDraft {
+  id: string | null;
+  baseType: string;
+  name: string;
+  desc: string;
+  category: string;
+  newCategoryName: string;
+  defaultScale: [number, number, number];
+  defaultTag: string;
+  behaviors: PartBehavior[];
+}
+
 const MAX_HISTORY = 40;
 const GANTRY_LIMIT_X = 0.42;
 const GANTRY_LIMIT_Z = 0.4;
@@ -131,6 +158,8 @@ function cloneScene(list: SceneObjectItem[]): SceneObjectItem[] {
     ...item,
     position: [item.position[0], item.position[1], item.position[2]],
     scale: [item.scale[0], item.scale[1], item.scale[2]],
+    behaviors: item.behaviors ? item.behaviors.map((b) => ({ ...b })) : undefined,
+    solidCollider: item.solidCollider,
   }));
 }
 
@@ -338,7 +367,18 @@ export default function Machine3DStudio({
   const [dirty, setDirty] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
 
-  /* Physics & Custom Workpiece Configuration (Saved inside .maproj) */
+  /* v2.1 SolidWorks Axis Lock & Align Reference */
+  const [axisLock, setAxisLock] = useState({ x: false, y: false, z: false });
+  const [alignRefId, setAlignRefId] = useState<string>("");
+
+  /* v2.1 Custom User Parts Library (#23, #24...) */
+  const [customParts, setCustomParts] = useState<CustomPartItem[]>([]);
+  const [customCategories, setCustomCategories] = useState<CustomCategoryItem[]>([]);
+  const [partModalDraft, setPartModalDraft] = useState<CustomPartDraft | null>(null);
+  const [partModalBusy, setPartModalBusy] = useState<boolean>(false);
+  const [partModalError, setPartModalError] = useState<string>("");
+
+  /* Legacy Example Physics & Laser Configuration */
   const [strictPhysics, setStrictPhysics] = useState<boolean>(true);
   const [wpMaterial, setWpMaterial] = useState<WorkpieceMaterial>("aluminum");
   const [wpWidthMm, setWpWidthMm] = useState<number>(280);
@@ -346,7 +386,6 @@ export default function Machine3DStudio({
   const [wpDepthMm, setWpDepthMm] = useState<number>(280);
   const [endBehavior, setEndBehavior] = useState<EndOfBeltBehavior>("despawn");
 
-  /* Batch & Laser Job Configuration (Saved inside .maproj) */
   const [targetQty, setTargetQty] = useState<number>(5);
   const [laserMode, setLaserMode] = useState<LaserMode>("stop_mark");
   const [gateByTag, setGateByTag] = useState<boolean>(false);
@@ -357,7 +396,7 @@ export default function Machine3DStudio({
   const [customRawPoints, setCustomRawPoints] = useState<PathPoint[]>([]);
   const [isDrawingPad, setIsDrawingPad] = useState<boolean>(false);
 
-  /* Visual Logic Rules & Custom Script State (Saved inside .maproj) */
+  /* Visual Logic Rules & Custom Script State */
   const [rules, setRules] = useState<LogicRule[]>([]);
   const [scriptCode, setScriptCode] = useState<string>(SCRIPT_SNIPPETS[0].code);
   const [scriptLoopEnabled, setScriptLoopEnabled] = useState<boolean>(false);
@@ -368,11 +407,50 @@ export default function Machine3DStudio({
     marked: 0,
     done: 0,
     oobCount: 0,
+    activeCustomParts: 0,
+    collectedCustomParts: 0,
     phase: "EDIT IDLE",
     driveWarning: null,
     activeSensors: [],
+    activeTools: [],
     firedRuleIds: [],
   });
+
+  const sceneCapabilities = useMemo(() => {
+    let hasSpawnerBlock = false;
+    let hasWorkpieceBlock = false;
+    let hasCarrierBlock = false;
+    let hasAnyBehavior = false;
+    let hasConveyor = false;
+    let hasLaser = false;
+
+    for (const o of objects) {
+      if (CONVEYOR_TYPES.has(o.type)) hasConveyor = true;
+      if (o.type === "laser_head") hasLaser = true;
+      const bhvs = getEffectiveBehaviors(o);
+      if (bhvs.length > 0) hasAnyBehavior = true;
+      for (const b of bhvs) {
+        if (!b.enabled) continue;
+        if (b.type === "spawner") hasSpawnerBlock = true;
+        if (b.type === "workpiece") hasWorkpieceBlock = true;
+        if (b.type === "carrier") hasCarrierBlock = true;
+      }
+    }
+
+    const useUniversalFlow = hasSpawnerBlock || hasWorkpieceBlock || hasCarrierBlock;
+    const useLegacyConveyor = !useUniversalFlow && hasConveyor && targetQty > 0;
+
+    return {
+      hasSpawnerBlock,
+      hasWorkpieceBlock,
+      hasCarrierBlock,
+      hasAnyBehavior,
+      hasConveyor,
+      hasLaser,
+      useUniversalFlow,
+      useLegacyConveyor,
+    };
+  }, [objects, targetQty]);
 
   const activePathMm = useMemo<PathPoint[]>(() => {
     if (patternPreset === "custom") {
@@ -397,12 +475,10 @@ export default function Machine3DStudio({
     [activePathMm, wpWidthMm, wpDepthMm]
   );
 
-  /* Notify App.tsx when 3D simulation is active (for background SIM indicator) */
   useEffect(() => {
     onSimRunningChange?.(studioMode === "simulate" && simPlaying);
   }, [studioMode, simPlaying, onSimRunningChange]);
 
-  /* History helpers */
   const commitObjects = useCallback(
     (updater: (prev: SceneObjectItem[]) => SceneObjectItem[], markDirty = true) => {
       setHistory((h) => {
@@ -444,7 +520,7 @@ export default function Machine3DStudio({
     setDirty(true);
   }, []);
 
-  /* Three.js Refs */
+  /* Three.js & Universal Runtime Refs */
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const liveDimRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -457,9 +533,9 @@ export default function Machine3DStudio({
   const meshMapRef = useRef(new Map<string, THREE.Group>());
   const workpieceRootRef = useRef<THREE.Group | null>(null);
   const workpiecesRef = useRef<ActiveWorkpiece[]>([]);
+  const behaviorRuntimeRef = useRef<BehaviorRuntime | null>(null);
   const wpIdCounterRef = useRef<number>(1);
 
-  /* Runtime Logic, Sensor & Laser Feedback Refs */
   const sensorStateRef = useRef(new Map<string, boolean>());
   const prevLaserFiringRef = useRef<boolean>(false);
   const prevRuleMatchRef = useRef(new Map<string, boolean>());
@@ -480,6 +556,7 @@ export default function Machine3DStudio({
   const onLogRef = useRef(onLog);
   const rulesRef = useRef<LogicRule[]>(rules);
   const scriptLoopRef = useRef<boolean>(scriptLoopEnabled);
+  const capsRef = useRef(sceneCapabilities);
 
   const simConfigRef = useRef({
     studioMode,
@@ -495,14 +572,18 @@ export default function Machine3DStudio({
     wpDepthMm,
     endBehavior,
   });
+
   const simCountersRef = useRef<SimStats>({
     spawned: 0,
     marked: 0,
     done: 0,
     oobCount: 0,
+    activeCustomParts: 0,
+    collectedCustomParts: 0,
     phase: "EDIT IDLE",
     driveWarning: null,
     activeSensors: [],
+    activeTools: [],
     firedRuleIds: [],
   });
   const pendingManualSpawnRef = useRef<number>(0);
@@ -515,6 +596,7 @@ export default function Machine3DStudio({
   onLogRef.current = onLog;
   rulesRef.current = rules;
   scriptLoopRef.current = scriptLoopEnabled;
+  capsRef.current = sceneCapabilities;
   simConfigRef.current = {
     studioMode,
     simPlaying,
@@ -530,14 +612,24 @@ export default function Machine3DStudio({
     endBehavior,
   };
 
-  /* Compile JS Script when edited */
+  /* Load User Custom Parts Library (#23+) from Core Engine */
+  useEffect(() => {
+    fetch(`${apiBase}/api/library/parts`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return;
+        if (Array.isArray(data.parts)) setCustomParts(data.parts);
+        if (Array.isArray(data.categories)) setCustomCategories(data.categories);
+      })
+      .catch(() => {});
+  }, [apiBase]);
+
   useEffect(() => {
     const res = compileUserScript(scriptCode);
     compiledScriptRef.current = res.fn;
     setScriptError(res.error);
   }, [scriptCode]);
 
-  /* Mark dirty when Logic / Script / Laser / Workpiece settings change */
   useEffect(() => {
     if (loadingProjectRef.current) return;
     setDirty(true);
@@ -561,7 +653,6 @@ export default function Machine3DStudio({
     customRawPoints,
   ]);
 
-  /* Re-sync renderer dimensions cleanly when switching back to 3D Studio tab */
   useEffect(() => {
     if (!visible) return;
     const raf = requestAnimationFrame(() => {
@@ -581,6 +672,23 @@ export default function Machine3DStudio({
   }, [visible]);
 
   const selectedObj = objects.find((o) => o.id === selectedId) ?? null;
+  const selectedBehaviors = useMemo(
+    () => (selectedObj ? getEffectiveBehaviors(selectedObj) : []),
+    [selectedObj]
+  );
+
+  const otherObjectsForAlign = useMemo(
+    () => objects.filter((o) => o.id !== selectedId),
+    [objects, selectedId]
+  );
+
+  useEffect(() => {
+    if (otherObjectsForAlign.length === 0) {
+      setAlignRefId("");
+    } else if (!otherObjectsForAlign.some((o) => o.id === alignRefId)) {
+      setAlignRefId(otherObjectsForAlign[0].id);
+    }
+  }, [otherObjectsForAlign, alignRefId]);
 
   const validParents = useMemo(() => {
     if (!selectedObj) return [];
@@ -601,7 +709,6 @@ export default function Machine3DStudio({
     return `W ${w.toFixed(2)}m (${Math.round(w * 1000)}mm)  ×  H ${h.toFixed(2)}m  ×  D ${d.toFixed(2)}m`;
   };
 
-  /* Rate-limited Tag Writer for 3D Sensors, Laser Firing, Visual Rules & Scripts */
   const pushTagToCore = useCallback((tagId: string, value: boolean | number | string, force = false) => {
     if (!tagId) return;
     const key = String(value);
@@ -617,7 +724,6 @@ export default function Machine3DStudio({
     }).catch(() => {});
   }, []);
 
-  /* Procedural addPart helper usable by JS Scripts */
   const addPartFromScript = useCallback(
     (
       type: string,
@@ -642,6 +748,8 @@ export default function Machine3DStudio({
         parentId: null,
         driveMotorId: null,
         driveCouplingId: null,
+        behaviors: [],
+        solidCollider: false,
       };
       commitObjects((prev) => [...prev, next]);
     },
@@ -651,7 +759,7 @@ export default function Machine3DStudio({
   const addPartFromScriptRef = useRef(addPartFromScript);
   addPartFromScriptRef.current = addPartFromScript;
 
-  /* Load BOTH 3D Scene & Workspace (Logic/Script/Laser/Workpiece) from .maproj */
+  /* Load BOTH 3D Scene & Workspace from .maproj */
   useEffect(() => {
     let cancelled = false;
     loadingProjectRef.current = true;
@@ -717,7 +825,7 @@ export default function Machine3DStudio({
     };
   }, [apiBase, projectVersion]);
 
-  /* Save ALL (3D Scene + Logic Rules + Script + Laser + Workpiece) to .maproj */
+  /* Save ALL to .maproj */
   const saveAllToProject = useCallback(async (): Promise<boolean> => {
     setSaving(true);
     try {
@@ -801,7 +909,7 @@ export default function Machine3DStudio({
     };
   }, [saveAllRef, saveAllToProject]);
 
-  /* Initialize Three.js Viewport (Mounted once — runs live even when tab is hidden!) */
+  /* Initialize Three.js Viewport + Universal Behavior Runtime */
   useEffect(() => {
     const container = viewportRef.current;
     if (!container) return;
@@ -816,6 +924,9 @@ export default function Machine3DStudio({
     const mateLines = new THREE.Group();
     scene.add(mateLines);
     mateLinesRef.current = mateLines;
+
+    const runtime = new BehaviorRuntime(scene);
+    behaviorRuntimeRef.current = runtime;
 
     const initW = Math.max(300, container.clientWidth);
     const initH = Math.max(200, container.clientHeight);
@@ -1022,9 +1133,12 @@ export default function Machine3DStudio({
     });
     resizeObserver.observe(container);
 
-    const resetAllOutputsOff = () => {
+    const resetLegacyOutputsOff = () => {
       for (const item of objectsRef.current) {
         if (!SENSOR_TYPES.has(item.type)) continue;
+        const hasCustomSensor = getEffectiveBehaviors(item).some((b) => b.enabled && b.type === "sensor");
+        if (hasCustomSensor) continue;
+
         const grp = meshMapRef.current.get(item.id);
         if (grp) {
           const beamMat = grp.userData.sensorBeamMat as THREE.MeshBasicMaterial | undefined;
@@ -1048,17 +1162,7 @@ export default function Machine3DStudio({
       }
     };
 
-    const restoreSavedTransforms = () => {
-      for (const item of objectsRef.current) {
-        const grp = meshMapRef.current.get(item.id);
-        if (!grp) continue;
-        grp.position.set(item.position[0], item.position[1], item.position[2]);
-        grp.rotation.y = (item.rotationY * Math.PI) / 180;
-        grp.scale.set(item.scale[0], item.scale[1], item.scale[2]);
-      }
-    };
-
-    const clearAllWorkpieces = () => {
+    const clearAllSimState = () => {
       const root = workpieceRootRef.current;
       if (root) {
         for (const wp of workpiecesRef.current) {
@@ -1066,18 +1170,22 @@ export default function Machine3DStudio({
         }
       }
       workpiecesRef.current = [];
-      resetAllOutputsOff();
+      resetLegacyOutputsOff();
+      runtime.reset(objectsRef.current, meshMapRef.current, pushTagToCore);
       prevRuleMatchRef.current.clear();
       simTimeRef.current = 0;
-      restoreSavedTransforms();
+
       simCountersRef.current = {
         spawned: 0,
         marked: 0,
         done: 0,
         oobCount: 0,
+        activeCustomParts: 0,
+        collectedCustomParts: 0,
         phase: simConfigRef.current.studioMode === "edit" ? "EDIT IDLE" : "READY",
         driveWarning: null,
         activeSensors: [],
+        activeTools: [],
         firedRuleIds: [],
       };
       setSimStats({ ...simCountersRef.current });
@@ -1093,6 +1201,7 @@ export default function Machine3DStudio({
       lastTime = now;
 
       const cfg = simConfigRef.current;
+      const caps = capsRef.current;
       const liveTags = tagsRef.current;
       const tagMap = new Map(liveTags.map((t) => [t.id, t.value]));
       const tagMetaMap = new Map(liveTags.map((t) => [t.id, t]));
@@ -1102,7 +1211,7 @@ export default function Machine3DStudio({
 
       if (resetSimFlagRef.current) {
         resetSimFlagRef.current = false;
-        clearAllWorkpieces();
+        clearAllSimState();
       }
 
       const convItem = objectsRef.current.find((o) => CONVEYOR_TYPES.has(o.type)) ?? null;
@@ -1124,8 +1233,12 @@ export default function Machine3DStudio({
 
       if (cfg.studioMode === "edit") {
         parkLaserHome();
-        if (workpiecesRef.current.length > 0 || prevLaserFiringRef.current) {
-          clearAllWorkpieces();
+        if (
+          workpiecesRef.current.length > 0 ||
+          prevLaserFiringRef.current ||
+          simCountersRef.current.activeCustomParts > 0
+        ) {
+          clearAllSimState();
         }
         if (visibleRef.current) {
           orbit.update();
@@ -1142,9 +1255,7 @@ export default function Machine3DStudio({
         simTimeRef.current += dt;
       }
 
-      /* ================================================================
-         STEP A: Evaluate Visual Logic Rules & User Loop Script
-         ================================================================ */
+      /* STEP A: Visual Logic Rules & User Loop Script */
       const overrides: LogicOverrides = {
         haltBelt: false,
         pusherExtend: false,
@@ -1161,7 +1272,8 @@ export default function Machine3DStudio({
         if (sourceId === "LASER.FIRING") return prevLaserFiringRef.current;
         for (const sItem of objectsRef.current) {
           if (SENSOR_TYPES.has(sItem.type) && sItem.bindTag === sourceId) {
-            return sensorStateRef.current.get(sItem.id) ?? Boolean(tagMap.get(sourceId));
+            const legacy = sensorStateRef.current.get(sItem.id);
+            if (legacy !== undefined) return legacy;
           }
         }
         return tagMap.get(sourceId);
@@ -1194,7 +1306,8 @@ export default function Machine3DStudio({
               setSimPlaying(false);
               onLogRef.current("alm", `LOGIC RULE [${rule.name}]: Simulation paused.`);
             } else if (rule.doAction === "sim_spawn") {
-              pendingManualSpawnRef.current += 1;
+              if (caps.hasSpawnerBlock) runtime.queueSpawnAll(objectsRef.current);
+              else pendingManualSpawnRef.current += 1;
             }
           }
         }
@@ -1222,7 +1335,8 @@ export default function Machine3DStudio({
             overrides.laserForceEnable = en;
           },
           spawnPart: () => {
-            pendingManualSpawnRef.current += 1;
+            if (caps.hasSpawnerBlock) runtime.queueSpawnAll(objectsRef.current);
+            else pendingManualSpawnRef.current += 1;
           },
           pauseSim: () => {
             setSimPlaying(false);
@@ -1253,45 +1367,40 @@ export default function Machine3DStudio({
         }
       }
 
-      /* ================================================================
-         STEP B: Strict Physics Mechanical Coupling Check
-         ================================================================ */
+      /* STEP B: Legacy Conveyor + 2-Axis Laser Sim (For Built-In Examples) */
       let driveWarning: string | null = null;
       let beltPowered = true;
-      if (convItem && cfg.strictPhysics) {
-        const hasMotor = Boolean(
-          convItem.driveMotorId &&
-            objectsRef.current.some(
-              (o) => o.id === convItem.driveMotorId && MOTOR_TYPES.has(o.type)
-            )
-        );
-        const hasCoupling = Boolean(
-          convItem.driveCouplingId &&
-            objectsRef.current.some(
-              (o) => o.id === convItem.driveCouplingId && COUPLING_TYPES.has(o.type)
-            )
-        );
-        if (!hasMotor) {
-          beltPowered = false;
-          driveWarning = "NO MOTOR LINKED TO CONVEYOR";
-        } else if (!hasCoupling) {
-          beltPowered = false;
-          driveWarning = "NO PULLEY/BELT COUPLING LINKED";
-        }
-      }
-
       let beltStoppedForMark = overrides.haltBelt || overrides.stopperRaise;
-      let activePhase = !beltPowered
-        ? "NO MECHANICAL DRIVE"
-        : overrides.haltBelt
-        ? "HALTED BY LOGIC"
-        : cfg.simPlaying
-        ? "RUNNING"
-        : "PAUSED";
+      let activePhase = cfg.simPlaying ? "RUNNING" : "PAUSED";
       let laserFiredThisFrame = false;
       let laserBeamLitThisFrame = false;
 
-      if (convItem && convGrp) {
+      if (caps.useLegacyConveyor && convItem && convGrp) {
+        if (cfg.strictPhysics) {
+          const hasMotor = Boolean(
+            convItem.driveMotorId &&
+              objectsRef.current.some(
+                (o) => o.id === convItem.driveMotorId && MOTOR_TYPES.has(o.type)
+              )
+          );
+          const hasCoupling = Boolean(
+            convItem.driveCouplingId &&
+              objectsRef.current.some(
+                (o) => o.id === convItem.driveCouplingId && COUPLING_TYPES.has(o.type)
+              )
+          );
+          if (!hasMotor) {
+            beltPowered = false;
+            driveWarning = "NO MOTOR LINKED TO CONVEYOR";
+          } else if (!hasCoupling) {
+            beltPowered = false;
+            driveWarning = "NO PULLEY/BELT COUPLING LINKED";
+          }
+        }
+
+        if (!beltPowered) activePhase = "NO MECHANICAL DRIVE";
+        else if (overrides.haltBelt) activePhase = "HALTED BY LOGIC";
+
         const beltLen = Math.max(1.2, convItem.scale[0]);
         const halfLen = beltLen / 2;
         const spawnWidthM = cfg.wpWidthMm / 1000;
@@ -1353,6 +1462,9 @@ export default function Machine3DStudio({
           }
         }
 
+        const laserHasCustomTool = Boolean(
+          laserItem && getEffectiveBehaviors(laserItem).some((b) => b.enabled && b.type === "tool")
+        );
         const laserTagAllowed =
           overrides.laserForceEnable !== null
             ? overrides.laserForceEnable
@@ -1376,10 +1488,8 @@ export default function Machine3DStudio({
                 wp.u = Math.min(maxAllowedU, wp.u + beltSpeedMps * dt);
               }
               const triggerU =
-                cfg.laserMode === "stop_mark"
-                  ? laserStationU
-                  : laserStationU - 0.34;
-              if (laserItem && wp.u >= triggerU) {
+                cfg.laserMode === "stop_mark" ? laserStationU : laserStationU - 0.34;
+              if (laserItem && !laserHasCustomTool && wp.u >= triggerU) {
                 if (cfg.laserMode === "stop_mark") {
                   wp.u = Math.min(maxAllowedU, laserStationU);
                   beltStoppedForMark = true;
@@ -1388,6 +1498,8 @@ export default function Machine3DStudio({
                 wp.markProgress = 0;
                 wp.lastPx = null;
                 wp.lastPy = null;
+              } else if (!laserItem && wp.u >= exitU - 0.005) {
+                wp.state = "travel_out";
               }
             } else if (wp.state === "marking") {
               if (cfg.laserMode === "fly_track" && !overrides.haltBelt) {
@@ -1579,40 +1691,62 @@ export default function Machine3DStudio({
       if (!laserFiredThisFrame) {
         parkLaserHome();
       }
-
-      /* Push Live LASER.FIRING Feedback to Monitor Immediately */
       if (laserBeamLitThisFrame !== prevLaserFiringRef.current) {
         prevLaserFiringRef.current = laserBeamLitThisFrame;
         pushTagToCore("LASER.FIRING", laserBeamLitThisFrame, true);
       }
 
-      /* ================================================================
-         STEP C: Bi-directional 3D Sensor Detection -> Instant Tag Push
-         ================================================================ */
-      const activeSensorLabels: string[] = [];
+      /* STEP C: Universal Behavior Blocks Runtime */
+      const legacyProxies = workpiecesRef.current.map((wp) => ({
+        position: wp.mesh.position.clone(),
+        halfSize: new THREE.Vector3(wp.widthM / 2, wp.heightM / 2, wp.depthM / 2),
+        isMetal: wp.isMetal,
+      }));
+
+      const rtStats = runtime.step({
+        dt,
+        nowMs: now,
+        playing: cfg.simPlaying,
+        objects: objectsRef.current,
+        meshMap: meshMapRef.current,
+        tagMap,
+        externalWorkpieces: legacyProxies,
+        pushTag: pushTagToCore,
+        onLog: onLogRef.current,
+      });
+
+      /* STEP D: Legacy Built-In Sensors */
+      const activeSensorLabels: string[] = [...rtStats.activeSensors];
+      const allPartsForLegacySensors = [
+        ...legacyProxies,
+        ...runtime.getActiveWorkpieceProxies(),
+      ];
+
       for (const item of objectsRef.current) {
         if (!SENSOR_TYPES.has(item.type)) continue;
+        if (getEffectiveBehaviors(item).some((b) => b.enabled && b.type === "sensor")) continue;
+
         const sGrp = meshMapRef.current.get(item.id);
         if (!sGrp) continue;
         sGrp.updateMatrixWorld();
 
         let detected = false;
-        for (const wp of workpiecesRef.current) {
+        for (const wp of allPartsForLegacySensors) {
           if (item.type === "inductive_sensor" && !wp.isMetal) continue;
 
-          const localWp = sGrp.worldToLocal(wp.mesh.position.clone());
+          const localWp = sGrp.worldToLocal(wp.position.clone());
           if (item.type === "sensor_post") {
-            const inX = Math.abs(localWp.x) <= wp.widthM / 2 + 0.04;
-            const inZ = localWp.z <= 0.02 + wp.depthM / 2 && localWp.z >= -1.05 - wp.depthM / 2;
-            const inY = Math.abs(localWp.y - 0.88) <= wp.heightM / 2 + 0.22;
+            const inX = Math.abs(localWp.x) <= wp.halfSize.x + 0.04;
+            const inZ = localWp.z <= 0.02 + wp.halfSize.z && localWp.z >= -1.05 - wp.halfSize.z;
+            const inY = Math.abs(localWp.y - 0.88) <= wp.halfSize.y + 0.22;
             if (inX && inZ && inY) {
               detected = true;
               break;
             }
           } else {
-            const inX = Math.abs(localWp.x) <= wp.widthM / 2 + 0.06;
-            const inZ = localWp.z <= 0.05 && localWp.z >= -0.68 - wp.depthM / 2;
-            const inY = Math.abs(localWp.y - 0.12) <= wp.heightM / 2 + 0.25;
+            const inX = Math.abs(localWp.x) <= wp.halfSize.x + 0.06;
+            const inZ = localWp.z <= 0.05 && localWp.z >= -0.68 - wp.halfSize.z;
+            const inY = Math.abs(localWp.y - 0.12) <= wp.halfSize.y + 0.25;
             if (inX && inZ && inY) {
               detected = true;
               break;
@@ -1643,19 +1777,21 @@ export default function Machine3DStudio({
         }
       }
 
-      /* ================================================================
-         STEP D: Animate Auxiliary Equipment
-         ================================================================ */
+      /* STEP E: Auxiliary Equipment Animations */
       const activeMotion =
         cfg.simPlaying &&
-        beltPowered &&
-        !beltStoppedForMark &&
-        workpiecesRef.current.some((w) => w.state !== "held");
+        ((caps.useLegacyConveyor &&
+          beltPowered &&
+          !beltStoppedForMark &&
+          workpiecesRef.current.some((w) => w.state !== "held")) ||
+          (!caps.useLegacyConveyor && sysRun));
 
       for (const item of objectsRef.current) {
         const grp = meshMapRef.current.get(item.id);
         if (!grp) continue;
         const boundVal = item.bindTag ? tagMap.get(item.bindTag) : undefined;
+        const bhvs = getEffectiveBehaviors(item);
+        const hasCustomTool = bhvs.some((b) => b.enabled && b.type === "tool");
 
         if (item.type === "motor" || item.type === "servo_motor") {
           const temp = typeof boundVal === "number" ? boundVal : Number(tagMap.get("MOTOR.TEMP_C") ?? 30);
@@ -1667,21 +1803,27 @@ export default function Machine3DStudio({
           }
           const fan = grp.userData.motorFan as THREE.Group | undefined;
           if (fan && activeMotion) {
-            fan.rotation.x += dt * globalSpeed * 0.35;
+            fan.rotation.x += dt * Math.max(10, globalSpeed) * 0.35;
           }
         } else if (item.type === "stepper_motor") {
           const shaft = grp.userData.motorFan as THREE.Object3D | undefined;
           if (shaft && activeMotion) {
-            shaft.rotation.z += dt * globalSpeed * 0.3;
+            shaft.rotation.z += dt * Math.max(10, globalSpeed) * 0.3;
           }
         } else if (item.type === "drive_belt") {
+          const pulleysZ = grp.userData.drivePulleysZ as THREE.Object3D[] | undefined;
+          if (pulleysZ && activeMotion) {
+            pulleysZ.forEach((p) => {
+              p.rotation.z -= dt * Math.max(10, globalSpeed) * 0.25;
+            });
+          }
           const pulleys = grp.userData.drivePulleys as THREE.Mesh[] | undefined;
           if (pulleys && activeMotion) {
             pulleys.forEach((p) => {
-              p.rotation.y += dt * globalSpeed * 0.25;
+              p.rotation.y += dt * Math.max(10, globalSpeed) * 0.25;
             });
           }
-        } else if (item.type === "pusher") {
+        } else if (item.type === "pusher" && !hasCustomTool) {
           const piston = grp.userData.pistonGroup as THREE.Group | undefined;
           if (piston) {
             const shouldExtend = overrides.pusherExtend || Boolean(boundVal);
@@ -1710,9 +1852,12 @@ export default function Machine3DStudio({
         }
       }
 
+      simCountersRef.current.activeCustomParts = rtStats.activeParts;
+      simCountersRef.current.collectedCustomParts = rtStats.collectedTotal;
       simCountersRef.current.phase = activePhase;
       simCountersRef.current.driveWarning = driveWarning;
       simCountersRef.current.activeSensors = activeSensorLabels;
+      simCountersRef.current.activeTools = rtStats.activeTools;
       simCountersRef.current.firedRuleIds = firedRuleIds;
 
       if (visibleRef.current && now - lastUiSync > 120) {
@@ -1733,7 +1878,8 @@ export default function Machine3DStudio({
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
-      clearAllWorkpieces();
+      clearAllSimState();
+      runtime.dispose();
       orbit.dispose();
       transform.dispose();
       renderer.dispose();
@@ -1741,7 +1887,6 @@ export default function Machine3DStudio({
     };
   }, [pushTagToCore]);
 
-  /* Sync Viewport Background & Grid */
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -1761,7 +1906,6 @@ export default function Machine3DStudio({
     gridRef.current = grid;
   }, [theme]);
 
-  /* Sync React `objects` with Three.js Meshes */
   useEffect(() => {
     const scene = sceneRef.current;
     const transform = transformRef.current;
@@ -1785,15 +1929,14 @@ export default function Machine3DStudio({
         scene.add(grp);
         map.set(item.id, grp);
       }
-      if (!isDraggingGizmoRef.current) {
+      if (!isDraggingGizmoRef.current && simConfigRef.current.studioMode === "edit") {
         grp.position.set(item.position[0], item.position[1], item.position[2]);
-        grp.rotation.y = (item.rotationY * Math.PI) / 180;
+        grp.rotation.set(0, (item.rotationY * Math.PI) / 180, 0);
         grp.scale.set(item.scale[0], item.scale[1], item.scale[2]);
       }
     }
   }, [objects]);
 
-  /* Draw Mate Links & Drive Coupling Links in EDIT Mode */
   useEffect(() => {
     const linkGroup = mateLinesRef.current;
     if (!linkGroup) return;
@@ -1840,7 +1983,6 @@ export default function Machine3DStudio({
     }
   }, [studioMode, selectedId, objects]);
 
-  /* Attach Gizmo ONLY in EDIT mode */
   useEffect(() => {
     const transform = transformRef.current;
     if (!transform) return;
@@ -1857,7 +1999,7 @@ export default function Machine3DStudio({
     }
   }, [studioMode, selectedId, objects]);
 
-  /* Gizmo Mode & Snap */
+  /* Sync Gizmo Mode, Snap, and SolidWorks Axis Locks */
   useEffect(() => {
     const transform = transformRef.current;
     if (!transform) return;
@@ -1865,12 +2007,14 @@ export default function Machine3DStudio({
     transform.setTranslationSnap(snapEnabled ? 0.1 : null);
     transform.setRotationSnap(snapEnabled ? THREE.MathUtils.degToRad(15) : null);
     transform.setScaleSnap(snapEnabled ? 0.05 : null);
-  }, [gizmoMode, snapEnabled]);
+    transform.showX = !axisLock.x;
+    transform.showY = !axisLock.y;
+    transform.showZ = !axisLock.z;
+  }, [gizmoMode, snapEnabled, axisLock]);
 
-  /* Keyboard Shortcuts (Only when 3D Studio is Visible & in EDIT Mode) */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!visible || studioMode !== "edit") return;
+      if (!visible || studioMode !== "edit" || partModalDraft) return;
       const target = e.target as HTMLElement | null;
       if (target && ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
 
@@ -1895,9 +2039,193 @@ export default function Machine3DStudio({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visible, studioMode, selectedId, handleUndo, handleRedo]);
+  }, [visible, studioMode, selectedId, partModalDraft, handleUndo, handleRedo]);
 
-  /* Run Script Once */
+  /* ================================================================
+     v2.1 Custom User Parts Library CRUD (Save Part #23+, Edit, Delete)
+     ================================================================ */
+  const openSaveSelectedAsCustomPart = () => {
+    if (!selectedObj) return;
+    const bp = getPartBlueprint(selectedObj.type);
+    setPartModalError("");
+    setPartModalDraft({
+      id: null,
+      baseType: selectedObj.type,
+      name: selectedObj.name,
+      desc: "",
+      category: bp ? bp.category : "structure",
+      newCategoryName: "",
+      defaultScale: [...selectedObj.scale],
+      defaultTag: selectedObj.bindTag,
+      behaviors: getEffectiveBehaviors(selectedObj).map((b) => cloneBehavior(b)),
+    });
+  };
+
+  const openEditCustomPart = (part: CustomPartItem) => {
+    setPartModalError("");
+    setPartModalDraft({
+      id: part.id,
+      baseType: part.baseType,
+      name: part.name,
+      desc: part.desc || "",
+      category: part.category,
+      newCategoryName: "",
+      defaultScale: [...part.defaultScale],
+      defaultTag: part.defaultTag || "",
+      behaviors: (part.behaviors || []).map((b) => ({ ...b })),
+    });
+  };
+
+  const handleSaveCustomPartSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!partModalDraft) return;
+    const cleanName = partModalDraft.name.trim();
+    if (!cleanName) {
+      setPartModalError(lang === "th" ? "กรุณากรอกชื่อชิ้นส่วน" : "Part name is required.");
+      return;
+    }
+
+    let finalCategory = partModalDraft.category;
+    let finalCategoryLabel = "";
+    if (finalCategory === "__new__") {
+      const catText = partModalDraft.newCategoryName.trim();
+      if (!catText) {
+        setPartModalError(lang === "th" ? "กรุณากรอกชื่อหมวดหมู่ใหม่" : "Please enter a new category name.");
+        return;
+      }
+      finalCategory = `cat_${catText.toLowerCase().replace(/[^a-z0-9\u0E00-\u0E7F]+/g, "_")}`;
+      finalCategoryLabel = catText;
+    } else {
+      const existingCustomCat = customCategories.find((c) => c.id === finalCategory);
+      if (existingCustomCat) finalCategoryLabel = existingCustomCat.label;
+    }
+
+    setPartModalBusy(true);
+    setPartModalError("");
+    try {
+      const isEdit = Boolean(partModalDraft.id);
+      const url = isEdit
+        ? `${apiBase}/api/library/parts/${encodeURIComponent(partModalDraft.id!)}`
+        : `${apiBase}/api/library/parts`;
+      const res = await fetch(url, {
+        method: isEdit ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: partModalDraft.id,
+          baseType: partModalDraft.baseType,
+          name: cleanName,
+          desc: partModalDraft.desc.trim(),
+          category: finalCategory,
+          categoryLabel: finalCategoryLabel,
+          defaultScale: partModalDraft.defaultScale,
+          defaultTag: partModalDraft.defaultTag,
+          behaviors: partModalDraft.behaviors,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPartModalError(data.detail ?? "Failed to save custom part.");
+        return;
+      }
+      if (data.library) {
+        if (Array.isArray(data.library.parts)) setCustomParts(data.library.parts);
+        if (Array.isArray(data.library.categories)) setCustomCategories(data.library.categories);
+      }
+      setPartModalDraft(null);
+      setShowLibrary(true);
+      onLog(
+        "ok",
+        isEdit
+          ? `CUSTOM PART UPDATED: ${cleanName}`
+          : `SAVED TO MY LIBRARY: ${cleanName} (Total ${22 + (data.library?.parts?.length ?? 0)} parts)`
+      );
+    } catch {
+      setPartModalError("Cannot reach Core Engine.");
+    } finally {
+      setPartModalBusy(false);
+    }
+  };
+
+  const handleDeleteCustomPart = async (part: CustomPartItem) => {
+    if (
+      !window.confirm(
+        lang === "th"
+          ? `ลบชิ้นส่วน "${part.name}" ออกจากคลังส่วนตัวใช่ไหม?`
+          : `Delete custom part "${part.name}" from your library?`
+      )
+    )
+      return;
+    try {
+      const res = await fetch(`${apiBase}/api/library/parts/${encodeURIComponent(part.id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) return;
+      if (data.library) {
+        if (Array.isArray(data.library.parts)) setCustomParts(data.library.parts);
+        if (Array.isArray(data.library.categories)) setCustomCategories(data.library.categories);
+      }
+      onLog("cmd", `CUSTOM PART DELETED: ${part.name}`);
+    } catch {
+      onLog("alm", "Failed to delete custom part.");
+    }
+  };
+
+  /* ================================================================
+     v2.1 SolidWorks Align / Snap Tools
+     ================================================================ */
+  const handleAlignAxis = (axisIdx: 0 | 1 | 2) => {
+    if (!selectedObj || !alignRefId) return;
+    const refObj = objects.find((o) => o.id === alignRefId);
+    if (!refObj) return;
+    const nextPos: [number, number, number] = [...selectedObj.position];
+    nextPos[axisIdx] = refObj.position[axisIdx];
+    updateSelected({ position: nextPos });
+    const axisName = axisIdx === 0 ? "X" : axisIdx === 1 ? "Y" : "Z";
+    onLog("info", `ALIGN ${axisName}: ${selectedObj.name} → ${refObj.name}`);
+  };
+
+  const handleAlignCenterXZ = () => {
+    if (!selectedObj || !alignRefId) return;
+    const refObj = objects.find((o) => o.id === alignRefId);
+    if (!refObj) return;
+    updateSelected({
+      position: [refObj.position[0], selectedObj.position[1], refObj.position[2]],
+    });
+    onLog("info", `ALIGN CENTER XZ: ${selectedObj.name} → ${refObj.name}`);
+  };
+
+  const handleSnapOnTop = () => {
+    if (!selectedObj || !alignRefId) return;
+    const refGrp = meshMapRef.current.get(alignRefId);
+    const selGrp = meshMapRef.current.get(selectedObj.id);
+    if (!refGrp || !selGrp) return;
+    refGrp.updateMatrixWorld(true);
+    selGrp.updateMatrixWorld(true);
+    const refBox = new THREE.Box3().setFromObject(refGrp);
+    const selBox = new THREE.Box3().setFromObject(selGrp);
+    if (refBox.isEmpty() || selBox.isEmpty()) return;
+    const deltaY = refBox.max.y - selBox.min.y;
+    const nextY = round2(selectedObj.position[1] + deltaY);
+    updateSelected({
+      position: [selectedObj.position[0], nextY, selectedObj.position[2]],
+    });
+    onLog("ok", `SNAP TOP: ${selectedObj.name} placed flush on surface (Y=${nextY}m)`);
+  };
+
+  const handleSnapToGround = () => {
+    if (!selectedObj) return;
+    const selGrp = meshMapRef.current.get(selectedObj.id);
+    if (!selGrp) return;
+    selGrp.updateMatrixWorld(true);
+    const selBox = new THREE.Box3().setFromObject(selGrp);
+    if (selBox.isEmpty()) return;
+    const nextY = round2(selectedObj.position[1] - selBox.min.y);
+    updateSelected({
+      position: [selectedObj.position[0], nextY, selectedObj.position[2]],
+    });
+  };
+
   const handleRunScriptOnce = () => {
     const compiled = compileUserScript(scriptCode);
     if (compiled.error || !compiled.fn) {
@@ -1916,7 +2244,11 @@ export default function Machine3DStudio({
       haltBelt: () => {},
       setLaserArm: () => {},
       spawnPart: () => {
-        pendingManualSpawnRef.current += 1;
+        if (capsRef.current.hasSpawnerBlock) {
+          behaviorRuntimeRef.current?.queueSpawnAll(objectsRef.current);
+        } else {
+          pendingManualSpawnRef.current += 1;
+        }
       },
       pauseSim: () => setSimPlaying(false),
       setPartTransform: (nameOrId, pos, rotYDeg) => {
@@ -1966,7 +2298,9 @@ export default function Machine3DStudio({
     setSimPlaying(true);
     onLog(
       "ok",
-      `3D SIM STARTED: ${targetQty}× ${wpMaterial.toUpperCase()} (${wpWidthMm}×${wpHeightMm}×${wpDepthMm}mm)`
+      sceneCapabilities.useUniversalFlow
+        ? "3D SIM STARTED (Universal Behavior Engine)."
+        : "3D SIM STARTED."
     );
   };
 
@@ -1976,14 +2310,30 @@ export default function Machine3DStudio({
     onLog("info", "3D Simulation reset.");
   };
 
-  const handleSpawnOne = () => {
+  const handleManualSpawnFromBlock = (objectId: string, behaviorId?: string) => {
+    if (studioMode !== "simulate") {
+      setStudioMode("simulate");
+      setShowLibrary(false);
+      resetSimFlagRef.current = true;
+    }
+    setSimPlaying(true);
+    behaviorRuntimeRef.current?.queueManualSpawn(objectId, behaviorId);
+    onLog("cmd", "3D SIM: Manual spawn triggered from Spawner block.");
+  };
+
+  const handleSpawnOneGlobal = () => {
     if (studioMode !== "simulate") {
       setStudioMode("simulate");
       setShowLibrary(false);
     }
     setSimPlaying(true);
-    pendingManualSpawnRef.current += 1;
-    onLog("cmd", `3D SIM: Manual +1 ${wpMaterial} workpiece spawned.`);
+    if (sceneCapabilities.hasSpawnerBlock) {
+      behaviorRuntimeRef.current?.queueSpawnAll(objectsRef.current);
+      onLog("cmd", "3D SIM: Triggered all Spawner blocks (+1).");
+    } else {
+      pendingManualSpawnRef.current += 1;
+      onLog("cmd", `3D SIM: Manual +1 ${wpMaterial} workpiece spawned.`);
+    }
   };
 
   /* 2D Interactive Laser Pad */
@@ -2019,11 +2369,18 @@ export default function Machine3DStudio({
 
   const onPadUp = () => setIsDrawingPad(false);
 
-  /* Builder Actions with Undo/Redo History */
+  /* Builder Actions */
   const addPart = (bp: PartBlueprint) => {
     if (studioMode !== "edit") enterEditMode();
     const id = `${bp.type}-${Date.now().toString(36).slice(-4)}`;
     const offset = (objects.length % 4) * 0.25;
+
+    const initialBehaviors: PartBehavior[] = SPAWNER_TYPES.has(bp.type)
+      ? [createDefaultBehavior("spawner")]
+      : DESPAWNER_TYPES.has(bp.type)
+      ? [createDefaultBehavior("despawner")]
+      : [];
+
     const next: SceneObjectItem = {
       id,
       type: bp.type,
@@ -2035,11 +2392,42 @@ export default function Machine3DStudio({
       parentId: null,
       driveMotorId: null,
       driveCouplingId: null,
+      behaviors: initialBehaviors,
+      solidCollider: false,
     };
     commitObjects((prev) => [...prev, next]);
     setSelectedId(id);
-    setInspectorTab("object");
+    if (initialBehaviors.length > 0) setInspectorTab("blocks");
+    else setInspectorTab("object");
     onLog("info", `3D PART ADDED: ${next.name}`);
+  };
+
+  const addCustomPartToScene = (part: CustomPartItem) => {
+    if (studioMode !== "edit") enterEditMode();
+    const bp = getPartBlueprint(part.baseType);
+    const id = `custom-${Date.now().toString(36).slice(-4)}`;
+    const offset = (objects.length % 4) * 0.25;
+    const basePos = bp ? bp.defaultPos : ([0, 0, 0] as [number, number, number]);
+
+    const clonedBehaviors = (part.behaviors || []).map((b) => cloneBehavior(b));
+    const next: SceneObjectItem = {
+      id,
+      type: bp ? bp.type : "frame_block",
+      name: `${part.name} ${objects.length + 1}`,
+      position: [round2(basePos[0] + offset), basePos[1], round2(basePos[2] + offset)],
+      rotationY: 0,
+      scale: [...part.defaultScale],
+      bindTag: part.defaultTag || "",
+      parentId: null,
+      driveMotorId: null,
+      driveCouplingId: null,
+      behaviors: clonedBehaviors,
+      solidCollider: false,
+    };
+    commitObjects((prev) => [...prev, next]);
+    setSelectedId(id);
+    setInspectorTab(clonedBehaviors.length > 0 ? "blocks" : "object");
+    onLog("ok", `MY PART PLACED: ${next.name}`);
   };
 
   const duplicateSelected = () => {
@@ -2051,6 +2439,7 @@ export default function Machine3DStudio({
       name: `${selectedObj.name} Copy`,
       position: [round2(selectedObj.position[0] + 0.5), selectedObj.position[1], round2(selectedObj.position[2] + 0.5)],
       scale: [...selectedObj.scale],
+      behaviors: selectedObj.behaviors ? selectedObj.behaviors.map((b) => cloneBehavior(b)) : undefined,
     };
     commitObjects((prev) => [...prev, copy]);
     setSelectedId(id);
@@ -2103,6 +2492,10 @@ export default function Machine3DStudio({
     });
   };
 
+  const handleBehaviorsChange = (nextBehaviors: PartBehavior[]) => {
+    updateSelected({ behaviors: nextBehaviors });
+  };
+
   const setCameraPreset = (preset: "iso" | "top" | "front") => {
     const cam = cameraRef.current;
     const orbit = orbitRef.current;
@@ -2114,27 +2507,18 @@ export default function Machine3DStudio({
     orbit.update();
   };
 
-  const resetDefaultScene = async () => {
+  const clearEntireScene = async () => {
     if (
       !window.confirm(
         lang === "th"
-          ? "รีเซ็ตผัง 3D เป็นชุดเริ่มต้น (มีมอเตอร์ + พูลเลย์ + เซ็นเซอร์ครบ) ใช่ไหม?"
-          : "Reset 3D layout to default coupled station?"
+          ? "ล้างชิ้นส่วน 3D ทั้งหมดออกให้เป็นฉากเปล่าใช่ไหม?"
+          : "Clear all 3D parts to an empty scene?"
       )
     )
       return;
-    try {
-      const res = await fetch(`${apiBase}/api/scene/reset`, { method: "POST" });
-      const data = await res.json();
-      if (Array.isArray(data?.objects)) {
-        commitObjects(() => data.objects, false);
-        setSelectedId(data.objects[0]?.id ?? null);
-        setDirty(false);
-        onLog("info", "3D layout reset to default coupled station.");
-      }
-    } catch {
-      onLog("alm", "Failed to reset 3D scene.");
-    }
+    commitObjects(() => []);
+    setSelectedId(null);
+    onLog("info", "3D scene cleared to blank.");
   };
 
   const padSvgPath = useMemo(() => {
@@ -2159,8 +2543,139 @@ export default function Machine3DStudio({
       objects.some((o) => o.id === selectedObj.driveCouplingId)
   );
 
+  const isTh = lang === "th";
+
   return (
     <div className="studio3d-shell">
+      {/* Save / Edit Custom Part Modal (Part #23+ & Custom Categories) */}
+      {partModalDraft && (
+        <div className="proj-modal-backdrop" onClick={() => setPartModalDraft(null)}>
+          <div className="proj-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="proj-modal-head">
+              <span>
+                {partModalDraft.id
+                  ? isTh
+                    ? "แก้ไขชิ้นส่วนในคลังส่วนตัว"
+                    : "Edit Custom Library Part"
+                  : isTh
+                  ? `บันทึกชิ้นส่วนเข้าคลังส่วนตัว (ชิ้นที่ #${22 + customParts.length + 1})`
+                  : `Save To My Library (Part #${22 + customParts.length + 1})`}
+              </span>
+              <button className="pane-close-btn" onClick={() => setPartModalDraft(null)}>
+                ×
+              </button>
+            </div>
+            <form className="proj-modal-body" onSubmit={handleSaveCustomPartSubmit}>
+              <div className="form-field">
+                <label>{isTh ? "ชื่อชิ้นส่วนใหม่" : "Part Name"}</label>
+                <input
+                  className="eng-input"
+                  autoFocus
+                  placeholder={isTh ? "เช่น อลูมิเนียมโครงใหญ่ 3m / หัวเจาะวนลูป" : "e.g. Heavy Aluminum Frame 3m"}
+                  value={partModalDraft.name}
+                  onChange={(e) => setPartModalDraft({ ...partModalDraft, name: e.target.value })}
+                />
+              </div>
+
+              <div className="form-field">
+                <label>{isTh ? "คำอธิบายสั้นๆ" : "Short Description"}</label>
+                <input
+                  className="eng-input"
+                  placeholder={isTh ? "เช่น โครงฐานเครื่องเจาะ + บล็อกแอนิเมชัน" : "Optional description"}
+                  value={partModalDraft.desc}
+                  onChange={(e) => setPartModalDraft({ ...partModalDraft, desc: e.target.value })}
+                />
+              </div>
+
+              <div className="form-field">
+                <label>{isTh ? "เก็บไว้ในหมวดหมู่ (เลือกหรือสร้างช่องใหม่)" : "Category (Existing or Create New)"}</label>
+                <select
+                  className="eng-select"
+                  value={partModalDraft.category}
+                  onChange={(e) => setPartModalDraft({ ...partModalDraft, category: e.target.value })}
+                >
+                  {PART_CATEGORIES.filter((c) => c.id !== "all").map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {isTh ? c.labelTh : c.labelEn}
+                    </option>
+                  ))}
+                  {customCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      ★ {c.label}
+                    </option>
+                  ))}
+                  <option value="__new__">
+                    {isTh ? "+ สร้างหมวดหมู่ใหม่เอง..." : "+ Create New Category..."}
+                  </option>
+                </select>
+              </div>
+
+              {partModalDraft.category === "__new__" && (
+                <div className="form-field">
+                  <label>{isTh ? "ตั้งชื่อหมวดหมู่ใหม่" : "New Category Name"}</label>
+                  <input
+                    className="eng-input"
+                    placeholder={isTh ? "เช่น เครื่องเจาะของฉัน / อะไหล่พิเศษ" : "e.g. My Jigs / Custom Frames"}
+                    value={partModalDraft.newCategoryName}
+                    onChange={(e) =>
+                      setPartModalDraft({ ...partModalDraft, newCategoryName: e.target.value })
+                    }
+                  />
+                </div>
+              )}
+
+              <div className="form-field">
+                <label>{isTh ? "ขนาดเริ่มต้น Scale X / Y / Z" : "Default Scale X / Y / Z"}</label>
+                <div className="vec3-grid">
+                  {([0, 1, 2] as const).map((idx) => (
+                    <input
+                      key={idx}
+                      className="eng-input mono"
+                      type="number"
+                      step={0.1}
+                      min={0.1}
+                      value={partModalDraft.defaultScale[idx]}
+                      onChange={(e) => {
+                        const next: [number, number, number] = [...partModalDraft.defaultScale];
+                        next[idx] = Math.max(0.1, Number(e.target.value) || 0.1);
+                        setPartModalDraft({ ...partModalDraft, defaultScale: next });
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                {isTh
+                  ? `จะบันทึกติดไปด้วย: โมเดลฐาน (${partModalDraft.baseType}) + บล็อกคำสั่ง/แอนิเมชัน ${partModalDraft.behaviors.length} บล็อก — ใช้ได้ทุกโปรเจกต์และแก้ได้ทุกเมื่อ`
+                  : `Includes base mesh (${partModalDraft.baseType}) + ${partModalDraft.behaviors.length} behavior blocks. Reusable across all projects.`}
+              </div>
+
+              {partModalError && <div className="form-error">{partModalError}</div>}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                <button
+                  type="button"
+                  className="eng-btn sm"
+                  onClick={() => setPartModalDraft(null)}
+                >
+                  {isTh ? "ยกเลิก" : "Cancel"}
+                </button>
+                <button type="submit" className="eng-btn sm primary" disabled={partModalBusy}>
+                  {partModalBusy
+                    ? isTh
+                      ? "กำลังบันทึก..."
+                      : "Saving..."
+                    : isTh
+                    ? "บันทึกลงคลัง"
+                    : "Save To Library"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Top 3D Bar */}
       <div className="subbar">
         <div className="subbar-group">
@@ -2169,13 +2684,13 @@ export default function Machine3DStudio({
               className={`eng-btn sm ${studioMode === "edit" ? "primary" : ""}`}
               onClick={enterEditMode}
             >
-              {lang === "th" ? "แก้ไขผัง (EDIT)" : "EDIT LAYOUT"}
+              {isTh ? "แก้ไขผัง (EDIT)" : "EDIT LAYOUT"}
             </button>
             <button
               className={`eng-btn sm ${studioMode === "simulate" ? "run-active" : ""}`}
               onClick={enterSimulateMode}
             >
-              {lang === "th" ? "จำลองทำงาน (SIM)" : "SIMULATE"}
+              {isTh ? "จำลองทำงาน (SIM)" : "SIMULATE"}
             </button>
           </div>
 
@@ -2186,17 +2701,17 @@ export default function Machine3DStudio({
                 className="eng-btn sm"
                 onClick={handleUndo}
                 disabled={!canUndo}
-                title={lang === "th" ? "ย้อนกลับ (Ctrl+Z)" : "Undo (Ctrl+Z)"}
+                title="Undo (Ctrl+Z)"
               >
-                ↶ {lang === "th" ? "ย้อนกลับ" : "Undo"}
+                ↶
               </button>
               <button
                 className="eng-btn sm"
                 onClick={handleRedo}
                 disabled={!canRedo}
-                title={lang === "th" ? "เดินหน้า (Ctrl+Y)" : "Redo (Ctrl+Y)"}
+                title="Redo (Ctrl+Y)"
               >
-                ↷ {lang === "th" ? "เดินหน้า" : "Redo"}
+                ↷
               </button>
 
               <span style={{ color: "var(--border)" }}>|</span>
@@ -2204,25 +2719,25 @@ export default function Machine3DStudio({
                 className={`eng-btn sm ${showLibrary ? "primary" : ""}`}
                 onClick={() => setShowLibrary((v) => !v)}
               >
-                {lang === "th" ? "คลังชิ้นส่วน" : "Parts"}
+                {isTh ? `คลัง (${22 + customParts.length})` : `Parts (${22 + customParts.length})`}
               </button>
               <button
                 className={`eng-btn sm ${gizmoMode === "translate" ? "primary" : ""}`}
                 onClick={() => setGizmoMode("translate")}
               >
-                {lang === "th" ? "ย้าย (W)" : "Move (W)"}
+                {isTh ? "ย้าย (W)" : "Move (W)"}
               </button>
               <button
                 className={`eng-btn sm ${gizmoMode === "rotate" ? "primary" : ""}`}
                 onClick={() => setGizmoMode("rotate")}
               >
-                {lang === "th" ? "หมุน (E)" : "Rotate (E)"}
+                {isTh ? "หมุน (E)" : "Rotate (E)"}
               </button>
               <button
                 className={`eng-btn sm ${gizmoMode === "scale" ? "primary" : ""}`}
                 onClick={() => setGizmoMode("scale")}
               >
-                {lang === "th" ? "ยืด-หด (R)" : "Stretch (R)"}
+                {isTh ? "ยืด-หด (R)" : "Stretch (R)"}
               </button>
               <button
                 className={`eng-btn sm ${snapEnabled ? "primary" : ""}`}
@@ -2230,6 +2745,23 @@ export default function Machine3DStudio({
               >
                 Snap
               </button>
+
+              {/* SolidWorks Axis Lock Toggles */}
+              <span style={{ color: "var(--border)" }}>|</span>
+              <span className="mono" style={{ fontSize: 9.5, color: "var(--text-muted)" }}>
+                LOCK:
+              </span>
+              {(["x", "y", "z"] as const).map((ax) => (
+                <button
+                  key={ax}
+                  className={`eng-btn sm mono ${axisLock[ax] ? "stop-active" : ""}`}
+                  style={{ padding: "0 5px", minWidth: 22 }}
+                  title={isTh ? `ล็อกแกน ${ax.toUpperCase()}` : `Lock ${ax.toUpperCase()} axis`}
+                  onClick={() => setAxisLock((prev) => ({ ...prev, [ax]: !prev[ax] }))}
+                >
+                  {ax.toUpperCase()}
+                </button>
+              ))}
             </>
           ) : (
             <>
@@ -2238,26 +2770,34 @@ export default function Machine3DStudio({
                 className={`eng-btn sm ${simPlaying ? "stop-active" : "run-active"}`}
                 onClick={() => setSimPlaying((p) => !p)}
               >
-                {simPlaying ? (lang === "th" ? "หยุดชั่วคราว" : "Pause") : lang === "th" ? "เล่นต่อ" : "Play"}
-              </button>
-              <button className="eng-btn sm primary" onClick={handleSpawnOne}>
-                + Spawn 1
+                {simPlaying ? (isTh ? "หยุดชั่วคราว" : "Pause") : isTh ? "เล่นต่อ" : "Play"}
               </button>
               <button className="eng-btn sm" onClick={handleResetSim}>
                 Reset Sim
               </button>
-              <span className="mono" style={{ fontSize: 11, color: "var(--text-secondary)", marginLeft: 4 }}>
-                QTY:
-              </span>
-              <input
-                className="eng-input mono"
-                type="number"
-                min={0}
-                max={99}
-                style={{ width: 46, height: 22, fontSize: 11 }}
-                value={targetQty}
-                onChange={(e) => setTargetQty(Math.max(0, Math.min(99, Number(e.target.value) || 0)))}
-              />
+
+              {(sceneCapabilities.hasSpawnerBlock || sceneCapabilities.useLegacyConveyor) && (
+                <button className="eng-btn sm primary" onClick={handleSpawnOneGlobal}>
+                  + {isTh ? "ปล่อยชิ้นงาน 1" : "Spawn 1"}
+                </button>
+              )}
+
+              {sceneCapabilities.useLegacyConveyor && (
+                <>
+                  <span className="mono" style={{ fontSize: 11, color: "var(--text-secondary)", marginLeft: 4 }}>
+                    QTY:
+                  </span>
+                  <input
+                    className="eng-input mono"
+                    type="number"
+                    min={0}
+                    max={99}
+                    style={{ width: 46, height: 22, fontSize: 11 }}
+                    value={targetQty}
+                    onChange={(e) => setTargetQty(Math.max(0, Math.min(99, Number(e.target.value) || 0)))}
+                  />
+                </>
+              )}
             </>
           )}
 
@@ -2268,20 +2808,20 @@ export default function Machine3DStudio({
         </div>
 
         <div className="subbar-group">
-          <button className="eng-btn sm" onClick={resetDefaultScene}>
-            Reset
+          <button className="eng-btn sm" onClick={clearEntireScene} disabled={objects.length === 0}>
+            {isTh ? "ล้างฉาก" : "Clear"}
           </button>
           <button
             className={`eng-btn sm ${dirty ? "primary" : ""}`}
             onClick={saveAllToProject}
             disabled={saving}
           >
-            {saving ? "Saving..." : dirty ? "Save .maproj *" : "Saved .maproj"}
+            {saving ? "Saving..." : dirty ? "Save *" : "Saved"}
           </button>
         </div>
       </div>
 
-      {/* Simulation Telemetry & Live Sensor/Rule Strip */}
+      {/* Simulation Telemetry Strip */}
       {studioMode === "simulate" && (
         <div className="parts-strip mono" style={{ justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11, flexWrap: "wrap" }}>
@@ -2291,29 +2831,53 @@ export default function Machine3DStudio({
                 color: simStats.driveWarning ? "var(--status-alm)" : "var(--accent)",
               }}
             >
-              PHASE: {simStats.phase}
+              {simStats.phase}
             </span>
-            <span>SPAWNED: {simStats.spawned}/{targetQty}</span>
-            <span style={{ color: "var(--status-run)" }}>MARKED: {simStats.marked}</span>
-            <span>DONE: {simStats.done}</span>
+
+            {sceneCapabilities.useUniversalFlow && (
+              <>
+                <span>PARTS: {simStats.activeCustomParts}</span>
+                {simStats.collectedCustomParts > 0 && (
+                  <span style={{ color: "var(--status-run)" }}>
+                    COLLECTED: {simStats.collectedCustomParts}
+                  </span>
+                )}
+              </>
+            )}
+
+            {sceneCapabilities.useLegacyConveyor && (
+              <>
+                <span>SPAWNED: {simStats.spawned}/{targetQty}</span>
+                {sceneCapabilities.hasLaser && (
+                  <span style={{ color: "var(--status-run)" }}>MARKED: {simStats.marked}</span>
+                )}
+                <span>DONE: {simStats.done}</span>
+                {simStats.oobCount > 0 && (
+                  <span style={{ color: "var(--status-alm)", fontWeight: 700 }}>
+                    OOB: {simStats.oobCount}
+                  </span>
+                )}
+              </>
+            )}
+
             {simStats.activeSensors.length > 0 && (
               <span className="sensor-live-pill">
                 SENSOR ON: {simStats.activeSensors.join(", ")}
               </span>
             )}
-            {simStats.firedRuleIds.length > 0 && (
+            {simStats.activeTools.length > 0 && (
               <span className="rule-live-dot">
-                RULES ACTIVE: {simStats.firedRuleIds.length}
+                TOOL: {simStats.activeTools.join(", ")}
               </span>
             )}
-            {simStats.oobCount > 0 && (
-              <span style={{ color: "var(--status-alm)", fontWeight: 700 }}>
-                OOB: {simStats.oobCount}
+            {simStats.firedRuleIds.length > 0 && (
+              <span className="rule-live-dot">
+                RULES: {simStats.firedRuleIds.length}
               </span>
             )}
           </div>
           <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
-            BG-SIM READY | {wpMaterial.toUpperCase()}
+            {sceneCapabilities.useUniversalFlow ? "UNIVERSAL BLOCK ENGINE" : "SIM READY"}
           </span>
         </div>
       )}
@@ -2322,16 +2886,16 @@ export default function Machine3DStudio({
       {studioMode === "simulate" && simStats.driveWarning && (
         <div className="physics-warn-bar">
           <span className="mono">
-            {lang === "th"
-              ? `ฟิสิกส์ล็อกการหมุน: ${simStats.driveWarning} — กลับไปโหมด EDIT แล้วเลือกสายพานเพื่อเชื่อมมอเตอร์ + ชุดพูลเลย์ส่งกำลัง (หรือกด Reset)`
+            {isTh
+              ? `ฟิสิกส์ล็อกการหมุน: ${simStats.driveWarning} — เลือกสายพานใน EDIT เพื่อเชื่อมมอเตอร์ + พูลเลย์ หรือกดข้าม`
               : `STRICT PHYSICS HALT: ${simStats.driveWarning} — Link Motor + Pulley/Belt to Conveyor in EDIT mode.`}
           </span>
           <div style={{ display: "flex", gap: 4 }}>
             <button className="eng-btn sm primary" onClick={enterEditMode}>
-              {lang === "th" ? "ไปต่อชุดขับ" : "Fix in Edit"}
+              {isTh ? "ไปต่อชุดขับ" : "Fix in Edit"}
             </button>
             <button className="eng-btn sm" onClick={() => setStrictPhysics(false)}>
-              {lang === "th" ? "ข้ามฟิสิกส์" : "Bypass Physics"}
+              {isTh ? "ข้ามฟิสิกส์" : "Bypass Physics"}
             </button>
           </div>
         </div>
@@ -2343,7 +2907,12 @@ export default function Machine3DStudio({
           <AssetDrawer
             theme={theme}
             lang={lang}
+            customParts={customParts}
+            customCategories={customCategories}
             onAddPart={addPart}
+            onAddCustomPart={addCustomPartToScene}
+            onEditCustomPart={openEditCustomPart}
+            onDeleteCustomPart={handleDeleteCustomPart}
             onClose={() => setShowLibrary(false)}
           />
         )}
@@ -2359,8 +2928,8 @@ export default function Machine3DStudio({
 
           <div className="viewport-hud mono">
             {studioMode === "edit"
-              ? `EDIT | CTRL+S: SAVE | CTRL+Z: UNDO | W: MOVE | E: ROTATE | R: STRETCH | DEL: REMOVE`
-              : `SIMULATE | STRICT PHYSICS: ${strictPhysics ? "ON" : "OFF"} | RULES: ${rules.filter((r) => r.enabled).length} | SCRIPT: ${scriptLoopEnabled ? "LOOP" : "OFF"}`}
+              ? `EDIT | LOCKED: ${[axisLock.x && "X", axisLock.y && "Y", axisLock.z && "Z"].filter(Boolean).join("/") || "NONE"} | W: MOVE | E: ROT | R: STRETCH`
+              : `SIMULATE | ENGINE: ${sceneCapabilities.useUniversalFlow ? "UNIVERSAL BLOCKS" : "STANDARD"} | RULES: ${rules.filter((r) => r.enabled).length} | SCRIPT: ${scriptLoopEnabled ? "LOOP" : "OFF"}`}
           </div>
         </div>
 
@@ -2370,36 +2939,37 @@ export default function Machine3DStudio({
               className={`inspector-tab-btn ${inspectorTab === "object" ? "active" : ""}`}
               onClick={() => setInspectorTab("object")}
             >
-              {lang === "th" ? "ชิ้นส่วน" : "Object"}
+              {isTh ? "ชิ้นส่วน" : "Object"}
             </button>
             <button
-              className={`inspector-tab-btn ${inspectorTab === "workpiece" ? "active" : ""}`}
-              onClick={() => setInspectorTab("workpiece")}
+              className={`inspector-tab-btn ${inspectorTab === "blocks" ? "active" : ""}`}
+              onClick={() => setInspectorTab("blocks")}
             >
-              {lang === "th" ? "ชิ้นงาน" : "Part"}
+              {isTh ? "บล็อก" : "Blocks"}
+              {selectedBehaviors.length > 0 ? ` (${selectedBehaviors.length})` : ""}
             </button>
             <button
               className={`inspector-tab-btn ${inspectorTab === "laser" ? "active" : ""}`}
               onClick={() => setInspectorTab("laser")}
             >
-              {lang === "th" ? "เลเซอร์" : "Laser"}
+              {isTh ? "เลเซอร์" : "Laser"}
             </button>
             <button
               className={`inspector-tab-btn ${inspectorTab === "logic" ? "active" : ""}`}
               onClick={() => setInspectorTab("logic")}
             >
-              {lang === "th" ? "คำสั่ง" : "Logic"}
+              {isTh ? "คำสั่ง" : "Logic"}
             </button>
           </div>
 
           <div className="pane-scroll" style={{ padding: 8 }}>
-            {/* TAB 1: OBJECT INSPECTOR + MATE + MECHANICAL COUPLING */}
+            {/* TAB 1: OBJECT INSPECTOR + SOLIDWORKS ALIGN/SNAP + SAVE CUSTOM PART */}
             {inspectorTab === "object" && (
               <>
                 {selectedObj ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     <div className="form-field">
-                      <label>{lang === "th" ? "ชื่อชิ้นส่วน" : "Part Name"}</label>
+                      <label>{isTh ? "ชื่อชิ้นส่วน" : "Part Name"}</label>
                       <input
                         className="eng-input"
                         value={selectedObj.name}
@@ -2407,10 +2977,89 @@ export default function Machine3DStudio({
                       />
                     </div>
 
+                    <div className="btn-pair">
+                      <button
+                        className="eng-btn sm primary"
+                        onClick={() => setInspectorTab("blocks")}
+                      >
+                        {isTh ? `บล็อกคำสั่ง (${selectedBehaviors.length})` : `Blocks (${selectedBehaviors.length})`}
+                      </button>
+                      <button
+                        className="eng-btn sm"
+                        onClick={openSaveSelectedAsCustomPart}
+                        title={isTh ? "เซฟชิ้นนี้เข้าคลังส่วนตัวไว้ใช้ซ้ำ" : "Save resized/configured part into My Library"}
+                      >
+                        ★ {isTh ? "เซฟเข้าคลัง" : "Save Part"}
+                      </button>
+                    </div>
+
+                    {/* SolidWorks-Style Alignment, Snap & Collision Box */}
+                    <div className="sw-align-box">
+                      <div className="sw-align-head">
+                        <span>{isTh ? "จัดแนว & ชนผิว (SolidWorks)" : "CAD Align & Snap"}</span>
+                        <button
+                          className="eng-btn sm mono"
+                          style={{ height: 18, padding: "0 5px", fontSize: 9 }}
+                          onClick={handleSnapToGround}
+                          title={isTh ? "วางฐานชนพื้น Y=0 พอดี" : "Drop flush onto floor Y=0"}
+                        >
+                          Y=0
+                        </button>
+                      </div>
+
+                      {otherObjectsForAlign.length > 0 && (
+                        <>
+                          <select
+                            className="eng-select"
+                            value={alignRefId}
+                            onChange={(e) => setAlignRefId(e.target.value)}
+                          >
+                            {otherObjectsForAlign.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {isTh ? `อ้างอิง: ${o.name}` : `Ref: ${o.name}`}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="sw-align-grid">
+                            <button className="eng-btn sm mono" onClick={() => handleAlignAxis(0)}>
+                              Align X
+                            </button>
+                            <button className="eng-btn sm mono" onClick={() => handleAlignAxis(1)}>
+                              Align Y
+                            </button>
+                            <button className="eng-btn sm mono" onClick={() => handleAlignAxis(2)}>
+                              Align Z
+                            </button>
+                          </div>
+                          <div className="btn-pair">
+                            <button className="eng-btn sm" onClick={handleAlignCenterXZ}>
+                              {isTh ? "ตรงศูนย์ XZ" : "Center XZ"}
+                            </button>
+                            <button className="eng-btn sm primary" onClick={handleSnapOnTop}>
+                              {isTh ? "วางชนผิวบน" : "Snap Top"}
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                      <label className="form-checkbox-row" style={{ fontSize: 10, marginTop: 2 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedObj.solidCollider)}
+                          onChange={(e) => updateSelected({ solidCollider: e.target.checked })}
+                        />
+                        <span>
+                          {isTh
+                            ? "เป็นกำแพงกันชน (ชิ้นงานวิ่งชนแล้วหยุด)"
+                            : "Solid Blocker (Stops colliding workpieces)"}
+                        </span>
+                      </label>
+                    </div>
+
                     {isSelectedConveyor && (
                       <div className="coupling-box">
                         <div className="coupling-head">
-                          <span>{lang === "th" ? "ระบบส่งกำลัง (Physics)" : "Mechanical Drive Link"}</span>
+                          <span>{isTh ? "ระบบส่งกำลัง (Physics)" : "Mechanical Drive Link"}</span>
                           <span
                             className="mono"
                             style={{
@@ -2425,7 +3074,7 @@ export default function Machine3DStudio({
                           </span>
                         </div>
                         <div className="form-field">
-                          <label>{lang === "th" ? "1. มอเตอร์ต้นกำลัง (Motor)" : "1. Drive Motor"}</label>
+                          <label>{isTh ? "1. มอเตอร์ต้นกำลัง (Motor)" : "1. Drive Motor"}</label>
                           <select
                             className="eng-select"
                             value={selectedObj.driveMotorId ?? ""}
@@ -2434,7 +3083,7 @@ export default function Machine3DStudio({
                             }
                           >
                             <option value="">
-                              {lang === "th" ? "-- ยังไม่ได้ต่อมอเตอร์ --" : "-- No Motor --"}
+                              {isTh ? "-- ยังไม่ได้ต่อมอเตอร์ --" : "-- No Motor --"}
                             </option>
                             {motorParts.map((m) => (
                               <option key={m.id} value={m.id}>
@@ -2444,7 +3093,7 @@ export default function Machine3DStudio({
                           </select>
                         </div>
                         <div className="form-field">
-                          <label>{lang === "th" ? "2. สายพาน/พูลเลย์ส่งกำลัง" : "2. Drive Belt / Pulley"}</label>
+                          <label>{isTh ? "2. สายพาน/พูลเลย์ส่งกำลัง" : "2. Drive Belt / Pulley"}</label>
                           <select
                             className="eng-select"
                             value={selectedObj.driveCouplingId ?? ""}
@@ -2453,7 +3102,7 @@ export default function Machine3DStudio({
                             }
                           >
                             <option value="">
-                              {lang === "th" ? "-- ยังไม่ได้ต่อสายพานส่งกำลัง --" : "-- No Coupling --"}
+                              {isTh ? "-- ยังไม่ได้ต่อสายพานส่งกำลัง --" : "-- No Coupling --"}
                             </option>
                             {couplingParts.map((c) => (
                               <option key={c.id} value={c.id}>
@@ -2466,14 +3115,14 @@ export default function Machine3DStudio({
                     )}
 
                     <div className="form-field">
-                      <label>{lang === "th" ? "ล็อกติดกับชิ้นหลัก (Mate Lock)" : "Mate / Lock To Parent"}</label>
+                      <label>{isTh ? "ล็อกติดกับชิ้นหลัก (Mate Lock)" : "Mate / Lock To Parent"}</label>
                       <select
                         className="eng-select"
                         value={selectedObj.parentId ?? ""}
                         onChange={(e) => updateSelected({ parentId: e.target.value || null })}
                       >
                         <option value="">
-                          {lang === "th" ? "-- อิสระ (ไม่ล็อก) --" : "-- Independent (World) --"}
+                          {isTh ? "-- อิสระ (ไม่ล็อก) --" : "-- Independent (World) --"}
                         </option>
                         {validParents.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -2486,12 +3135,12 @@ export default function Machine3DStudio({
                     <div className="form-field">
                       <label>
                         {SENSOR_TYPES.has(selectedObj.type)
-                          ? lang === "th"
-                            ? "ยิงสัญญาณเข้า Tag (3D → Tag)"
-                            : "Output Sensor Tag (3D → Tag)"
-                          : lang === "th"
-                          ? "ผูกกับ Tag"
-                          : "Bind Live Tag"}
+                          ? isTh
+                            ? "ยิงสัญญาณเข้า Tag (พื้นฐาน)"
+                            : "Default Sensor Tag"
+                          : isTh
+                          ? "ผูกกับ Tag (พื้นฐาน)"
+                          : "Default Bound Tag"}
                       </label>
                       <select
                         className="eng-select mono"
@@ -2510,12 +3159,13 @@ export default function Machine3DStudio({
                     <div className="form-field">
                       <label>Position (X / Y / Z m)</label>
                       <div className="vec3-grid">
-                        {(["X", "Y", "Z"] as const).map((axis, idx) => (
+                        {(["x", "y", "z"] as const).map((axis, idx) => (
                           <input
                             key={axis}
                             className="eng-input mono"
                             type="number"
                             step="0.1"
+                            disabled={axisLock[axis]}
                             value={selectedObj.position[idx]}
                             onChange={(e) => {
                               const next: [number, number, number] = [...selectedObj.position];
@@ -2535,17 +3185,18 @@ export default function Machine3DStudio({
                           style={{ height: 18, padding: "0 6px", fontSize: 9 }}
                           onClick={() => setGizmoMode("scale")}
                         >
-                          {lang === "th" ? "จับยืดด้วยเมาส์" : "Drag Scale"}
+                          {isTh ? "จับยืดด้วยเมาส์" : "Drag Scale"}
                         </button>
                       </div>
                       <div className="vec3-grid">
-                        {(["X", "Y", "Z"] as const).map((axis, idx) => (
+                        {(["x", "y", "z"] as const).map((axis, idx) => (
                           <input
                             key={axis}
                             className="eng-input mono"
                             type="number"
                             step="0.1"
                             min="0.1"
+                            disabled={axisLock[axis]}
                             value={selectedObj.scale[idx]}
                             onChange={(e) => {
                               const next: [number, number, number] = [...selectedObj.scale];
@@ -2570,172 +3221,75 @@ export default function Machine3DStudio({
 
                     <div className="btn-pair">
                       <button className="eng-btn sm" onClick={duplicateSelected}>
-                        {lang === "th" ? "คัดลอก" : "Duplicate"}
+                        {isTh ? "คัดลอก" : "Duplicate"}
                       </button>
                       <button className="eng-btn sm danger" onClick={() => deleteById(selectedObj.id)}>
-                        {lang === "th" ? "ลบ" : "Delete"}
+                        {isTh ? "ลบ" : "Delete"}
                       </button>
                     </div>
                   </div>
                 ) : (
                   <div style={{ color: "var(--text-muted)", fontSize: 11, padding: "6px 0" }}>
-                    {lang === "th"
-                      ? "คลิกชิ้นส่วนในจอ 3D หรือเลือกจากรายการด้านล่าง"
-                      : "Click a part in the 3D viewport or outliner below."}
+                    {isTh
+                      ? "คลิกชิ้นส่วนในจอ 3D หรือกดเพิ่มชิ้นส่วนจากคลังด้านซ้าย"
+                      : "Click a part in the 3D viewport or add parts from the left library."}
                   </div>
                 )}
 
                 <div className="scene-list-head">
-                  {lang === "th" ? `รายการในฉาก (${objects.length})` : `SCENE OUTLINER (${objects.length})`}
+                  {isTh ? `รายการในฉาก (${objects.length})` : `SCENE OUTLINER (${objects.length})`}
                 </div>
                 <div className="scene-list">
-                  {objects.map((o) => (
-                    <button
-                      key={o.id}
-                      className={`scene-list-item ${o.id === selectedId ? "active" : ""}`}
-                      onClick={() => setSelectedId(o.id)}
-                    >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                        {o.parentId ? "↳ " : ""}
-                        {o.name}
-                      </span>
-                      <span className="mono" style={{ fontSize: 9, opacity: 0.72 }}>
-                        {o.bindTag || "-"}
-                      </span>
-                    </button>
-                  ))}
+                  {objects.map((o) => {
+                    const bCount = getEffectiveBehaviors(o).length;
+                    return (
+                      <button
+                        key={o.id}
+                        className={`scene-list-item ${o.id === selectedId ? "active" : ""}`}
+                        onClick={() => setSelectedId(o.id)}
+                      >
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {o.parentId ? "↳ " : ""}
+                          {o.name}
+                        </span>
+                        <span className="mono" style={{ fontSize: 9, opacity: 0.78 }}>
+                          {bCount > 0 ? `[${bCount}B]` : o.bindTag || "-"}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </>
             )}
 
-            {/* TAB 2: CUSTOM WORKPIECE BUILDER & PHYSICS RULES */}
-            {inspectorTab === "workpiece" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div className="form-field">
-                  <label>{lang === "th" ? "วัสดุชิ้นงานที่จะวิ่งบนสายพาน" : "Workpiece Material"}</label>
-                  <div className="material-grid">
-                    {(
-                      [
-                        { id: "cardboard", label: lang === "th" ? "กล่องกระดาษ" : "Cardboard", tag: "NON-METAL" },
-                        { id: "aluminum", label: lang === "th" ? "อลูมิเนียม" : "Aluminum", tag: "METAL" },
-                        { id: "steel", label: lang === "th" ? "เหล็ก" : "Steel", tag: "METAL" },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        className={`eng-btn sm ${wpMaterial === m.id ? "primary" : ""}`}
-                        style={{ justifyContent: "space-between", height: 26 }}
-                        onClick={() => setWpMaterial(m.id)}
-                      >
-                        <span>{m.label}</span>
-                        <span className="mono" style={{ fontSize: 9, opacity: 0.8 }}>
-                          {m.tag}
-                        </span>
-                      </button>
-                    ))}
+            {/* TAB 2: UNIVERSAL BEHAVIOR BLOCK DIAGRAM */}
+            {inspectorTab === "blocks" && (
+              <>
+                {selectedObj ? (
+                  <BehaviorBlocks
+                    lang={lang}
+                    objectItem={selectedObj}
+                    allObjects={objects}
+                    behaviors={selectedBehaviors}
+                    tags={tags}
+                    onChangeBehaviors={handleBehaviorsChange}
+                    onManualSpawn={(bId) => handleManualSpawnFromBlock(selectedObj.id, bId)}
+                  />
+                ) : (
+                  <div className="bhv-empty">
+                    {isTh
+                      ? "คลิกเลือกชิ้นส่วน 3D ในฉากก่อน เพื่อต่อบล็อกคำสั่งหรือแอนิเมชันวนลูปให้ชิ้นส่วนนั้น"
+                      : "Select any 3D part in the viewport to attach and configure Behavior Blocks."}
                   </div>
-                  <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 2 }}>
-                    {lang === "th"
-                      ? "* เซ็นเซอร์ Inductive PNP จะตรวจจับเฉพาะอลูมิเนียมและเหล็กเท่านั้น"
-                      : "* Inductive PNP sensors only trigger on Aluminum or Steel."}
-                  </div>
-                </div>
-
-                <div className="form-field">
-                  <label>{lang === "th" ? "ขนาดชิ้นงาน กว้าง / สูง / ลึก (mm)" : "Dimensions W / H / D (mm)"}</label>
-                  <div className="vec3-grid">
-                    <input
-                      className="eng-input mono"
-                      type="number"
-                      min={100}
-                      max={450}
-                      step={20}
-                      value={wpWidthMm}
-                      onChange={(e) => setWpWidthMm(Math.max(100, Math.min(450, Number(e.target.value) || 280)))}
-                    />
-                    <input
-                      className="eng-input mono"
-                      type="number"
-                      min={60}
-                      max={350}
-                      step={20}
-                      value={wpHeightMm}
-                      onChange={(e) => setWpHeightMm(Math.max(60, Math.min(350, Number(e.target.value) || 180)))}
-                    />
-                    <input
-                      className="eng-input mono"
-                      type="number"
-                      min={100}
-                      max={450}
-                      step={20}
-                      value={wpDepthMm}
-                      onChange={(e) => setWpDepthMm(Math.max(100, Math.min(450, Number(e.target.value) || 280)))}
-                    />
-                  </div>
-                </div>
-
-                <div className="form-field">
-                  <label>{lang === "th" ? "เมื่อวิ่งสุดสายพานให้ทำอะไร" : "End-of-Conveyor Behavior"}</label>
-                  <div className="btn-pair">
-                    <button
-                      className={`eng-btn sm ${endBehavior === "despawn" ? "primary" : ""}`}
-                      onClick={() => setEndBehavior("despawn")}
-                    >
-                      {lang === "th" ? "หายไปเอง" : "Auto Despawn"}
-                    </button>
-                    <button
-                      className={`eng-btn sm ${endBehavior === "hold" ? "primary" : ""}`}
-                      onClick={() => setEndBehavior("hold")}
-                    >
-                      {lang === "th" ? "หยุดรอปลายทาง" : "Hold / Queue"}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="form-field">
-                  <label>{lang === "th" ? "จำนวนชิ้นงานเป้าหมาย (Batch Qty)" : "Batch Target Qty (0 = Manual)"}</label>
-                  <div className="input-row">
-                    <input
-                      className="eng-input mono"
-                      type="number"
-                      min={0}
-                      max={99}
-                      value={targetQty}
-                      onChange={(e) => setTargetQty(Math.max(0, Math.min(99, Number(e.target.value) || 0)))}
-                    />
-                    <button className="eng-btn sm primary" onClick={handleSpawnOne}>
-                      +1 Part
-                    </button>
-                  </div>
-                </div>
-
-                <div className="coupling-box">
-                  <label className="form-checkbox-row" style={{ fontSize: 11, fontWeight: 600 }}>
-                    <input
-                      type="checkbox"
-                      checked={strictPhysics}
-                      onChange={(e) => setStrictPhysics(e.target.checked)}
-                    />
-                    <span>
-                      {lang === "th"
-                        ? "Strict Physics (ต้องต่อมอเตอร์+พูลเลย์)"
-                        : "Strict Physics (Require Motor+Belt)"}
-                    </span>
-                  </label>
-                  <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                    {lang === "th"
-                      ? "เมื่อเปิดไว้ สายพานจะไม่หมุนจนกว่าจะเชื่อมมอเตอร์และสายพานส่งกำลังครบชุด"
-                      : "Conveyor stays stopped until linked to both a Motor and Drive Belt."}
-                  </div>
-                </div>
-              </div>
+                )}
+              </>
             )}
 
-            {/* TAB 3: LASER JOB SETUP */}
+            {/* TAB 3: LASER JOB & LEGACY CONVEYOR SETUP */}
             {inspectorTab === "laser" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div className="form-field">
-                  <label>{lang === "th" ? "โหมดการยิงเลเซอร์" : "Laser Tracking Mode"}</label>
+                  <label>{isTh ? "โหมดการยิงเลเซอร์ (ชุดสายพานตัวอย่าง)" : "Laser Tracking Mode"}</label>
                   <div className="btn-pair">
                     <button
                       className={`eng-btn sm ${laserMode === "stop_mark" ? "primary" : ""}`}
@@ -2758,11 +3312,11 @@ export default function Machine3DStudio({
                     checked={gateByTag}
                     onChange={(e) => setGateByTag(e.target.checked)}
                   />
-                  <span>{lang === "th" ? "รอสัญญาณ Tag (LASER.ENABLE)" : "Require PLC Tag (LASER.ENABLE)"}</span>
+                  <span>{isTh ? "รอสัญญาณ Tag (LASER.ENABLE)" : "Require PLC Tag (LASER.ENABLE)"}</span>
                 </label>
 
                 <div className="form-field">
-                  <label>{lang === "th" ? "ลายเลเซอร์สำเร็จรูป" : "Laser Pattern Preset"}</label>
+                  <label>{isTh ? "ลายเลเซอร์สำเร็จรูป" : "Laser Pattern Preset"}</label>
                   <div className="preset-grid">
                     {(["square", "circle", "cross", "zigzag"] as const).map((p) => (
                       <button
@@ -2779,7 +3333,7 @@ export default function Machine3DStudio({
                 <div className="form-field">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <label>
-                      {lang === "th"
+                      {isTh
                         ? `วาดลาย (${wpWidthMm}×${wpDepthMm}mm)`
                         : `Draw (${wpWidthMm}×${wpDepthMm}mm)`}
                     </label>
@@ -2879,16 +3433,66 @@ export default function Machine3DStudio({
                   </div>
                 )}
 
-                <button
-                  className="eng-btn sm"
-                  onClick={() => {
-                    setLaserOffsetX(0);
-                    setLaserOffsetY(0);
-                    setPatternSizeMm(140);
-                  }}
-                >
-                  Center Target (0, 0 mm)
-                </button>
+                <div className="bhv-divider" />
+
+                <div className="form-field">
+                  <label>{isTh ? "วัสดุกล่องตัวอย่าง (Legacy)" : "Legacy Box Material"}</label>
+                  <select
+                    className="eng-select"
+                    value={wpMaterial}
+                    onChange={(e) => setWpMaterial(e.target.value as WorkpieceMaterial)}
+                  >
+                    <option value="cardboard">{isTh ? "กระดาษ (ไม่โลหะ)" : "Cardboard"}</option>
+                    <option value="aluminum">{isTh ? "อลูมิเนียม (โลหะ)" : "Aluminum"}</option>
+                    <option value="steel">{isTh ? "เหล็ก (โลหะ)" : "Steel"}</option>
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label>{isTh ? "ขนาดกล่องตัวอย่าง W/H/D (mm)" : "Legacy Box W/H/D (mm)"}</label>
+                  <div className="vec3-grid">
+                    <input
+                      className="eng-input mono"
+                      type="number"
+                      step={20}
+                      min={100}
+                      max={450}
+                      value={wpWidthMm}
+                      onChange={(e) => setWpWidthMm(Math.max(100, Number(e.target.value) || 280))}
+                    />
+                    <input
+                      className="eng-input mono"
+                      type="number"
+                      step={20}
+                      min={60}
+                      max={350}
+                      value={wpHeightMm}
+                      onChange={(e) => setWpHeightMm(Math.max(60, Number(e.target.value) || 180))}
+                    />
+                    <input
+                      className="eng-input mono"
+                      type="number"
+                      step={20}
+                      min={100}
+                      max={450}
+                      value={wpDepthMm}
+                      onChange={(e) => setWpDepthMm(Math.max(100, Number(e.target.value) || 280))}
+                    />
+                  </div>
+                </div>
+
+                <label className="form-checkbox-row" style={{ fontSize: 10.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={strictPhysics}
+                    onChange={(e) => setStrictPhysics(e.target.checked)}
+                  />
+                  <span>
+                    {isTh
+                      ? "Strict Physics (ต้องต่อมอเตอร์+พูลเลย์)"
+                      : "Strict Physics (Require Motor+Belt)"}
+                  </span>
+                </label>
               </div>
             )}
 

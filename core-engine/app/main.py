@@ -15,14 +15,12 @@ from app.core.models import (
 )
 from app.core.tag_engine import TagEngine
 from app.drivers.simulator import SimulatorDriver
-from app.storage.project_store import ProjectStore
+from app.storage.project_store import ProjectStore, open_native_file_dialog
 
-# ส่งชื่อเดิม .ma เพื่ออัปเกรดไฟล์เก่าเป็น Line01_Sim.maproj อัตโนมัติในครั้งแรก
 project_store = ProjectStore("projects/Line01_Sim.ma")
 tag_engine = TagEngine()
 simulator = SimulatorDriver(tag_engine)
 
-# เก็บ Event ของ WebSocket ทุกตัว เพื่อยิงค่าเข้าหน้า Monitor ทันทีเมื่อ Tag เปลี่ยน
 ws_notify_events: set[asyncio.Event] = set()
 
 
@@ -51,6 +49,10 @@ class SceneObjectItem(BaseModel):
     parentId: str | None = None
     driveMotorId: str | None = None
     driveCouplingId: str | None = None
+    motion: dict[str, Any] | None = None
+    spawner: dict[str, Any] | None = None
+    behaviors: list[dict[str, Any]] | None = None
+    solidCollider: bool = False
 
 
 class SceneSaveRequest(BaseModel):
@@ -64,17 +66,24 @@ class WorkspaceSaveRequest(BaseModel):
     simConfig: dict[str, Any] = {}
 
 
-class ProjectCreateRequest(BaseModel):
+class CustomPartRequest(BaseModel):
+    id: str | None = None
+    baseType: str = "frame_block"
     name: str
-    template: str = "coupled_laser"
+    desc: str = ""
+    category: str = "structure"
+    categoryLabel: str = ""
+    defaultScale: list[float] = [1.0, 1.0, 1.0]
+    defaultTag: str = ""
+    behaviors: list[dict[str, Any]] = []
+
+
+class ExampleOpenRequest(BaseModel):
+    example_id: str
 
 
 class ProjectOpenRequest(BaseModel):
     filename: str
-
-
-class ProjectSaveAsRequest(BaseModel):
-    name: str
 
 
 @asynccontextmanager
@@ -89,7 +98,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="MA Core Engine",
-    version="1.1.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -104,11 +113,12 @@ app.add_middleware(
 
 @app.get("/")
 async def health_check():
+    info = project_store.get_info()
     return {
         "system": "MA Core Engine",
-        "version": "1.1.0",
+        "version": "2.1.0",
         "status": "ONLINE",
-        "project": project_store.get_info()["name"],
+        "project": info["name"],
     }
 
 
@@ -122,8 +132,116 @@ async def get_project_info():
 
 
 # ------------------------------------------------------------------
-# .maproj Project File Management (New / Open / Save As / Export / Import)
+# v2.1 Custom User Parts & Categories Library (Part #23, #24...)
 # ------------------------------------------------------------------
+@app.get("/api/library/parts")
+async def get_custom_library():
+    return project_store.get_custom_library()
+
+
+@app.post("/api/library/parts", status_code=201)
+async def create_custom_part(payload: CustomPartRequest):
+    if not payload.name.strip():
+        raise HTTPException(status_code=400, detail="Part name is required.")
+    saved = project_store.upsert_custom_part(payload.model_dump())
+    return {"status": "SAVED", "part": saved, "library": project_store.get_custom_library()}
+
+
+@app.put("/api/library/parts/{part_id}")
+async def update_custom_part(part_id: str, payload: CustomPartRequest):
+    data = payload.model_dump()
+    data["id"] = part_id
+    saved = project_store.upsert_custom_part(data)
+    return {"status": "UPDATED", "part": saved, "library": project_store.get_custom_library()}
+
+
+@app.delete("/api/library/parts/{part_id}")
+async def delete_custom_part(part_id: str):
+    if not project_store.delete_custom_part(part_id):
+        raise HTTPException(status_code=404, detail=f"Custom part not found: {part_id}")
+    return {"status": "DELETED", "id": part_id, "library": project_store.get_custom_library()}
+
+
+# ------------------------------------------------------------------
+# Native Windows File Explorer Dialogs & Blank New Project
+# ------------------------------------------------------------------
+@app.post("/api/projects/new-blank")
+async def new_blank_project():
+    project_store.new_blank_project()
+    reload_tags_from_store()
+    info = project_store.get_info()
+    return {
+        "status": "CREATED_BLANK",
+        **info,
+        "tag_count": tag_engine.get_snapshot()["count"],
+    }
+
+
+@app.post("/api/projects/dialog/open")
+async def dialog_open_project():
+    chosen = await asyncio.to_thread(
+        open_native_file_dialog,
+        "open",
+        project_store.get_dialog_initial_dir(),
+        "",
+    )
+    if not chosen:
+        return {"status": "CANCELLED"}
+    try:
+        project_store.open_file_path(chosen)
+        reload_tags_from_store()
+        info = project_store.get_info()
+        return {
+            "status": "OPENED",
+            **info,
+            "tag_count": tag_engine.get_snapshot()["count"],
+        }
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/projects/dialog/save-as")
+async def dialog_save_as_project():
+    default_name = project_store.display_name
+    chosen = await asyncio.to_thread(
+        open_native_file_dialog,
+        "saveas",
+        project_store.get_dialog_initial_dir(),
+        default_name,
+    )
+    if not chosen:
+        return {"status": "CANCELLED"}
+    try:
+        project_store.save_as_file_path(chosen)
+        info = project_store.get_info()
+        return {
+            "status": "SAVED_AS",
+            **info,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/projects/examples")
+async def list_examples():
+    return {"examples": project_store.list_examples()}
+
+
+@app.post("/api/projects/examples/open")
+async def open_example_project(payload: ExampleOpenRequest):
+    try:
+        project_store.open_example(payload.example_id)
+        reload_tags_from_store()
+        info = project_store.get_info()
+        return {
+            "status": "OPENED_EXAMPLE",
+            **info,
+            "tag_count": tag_engine.get_snapshot()["count"],
+        }
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.get("/api/projects")
 async def list_projects():
     return {
@@ -132,41 +250,19 @@ async def list_projects():
     }
 
 
-@app.post("/api/projects/new", status_code=201)
-async def create_project(payload: ProjectCreateRequest):
-    try:
-        path = project_store.create_project(payload.name, payload.template)
-        reload_tags_from_store()
-        return {
-            "status": "CREATED",
-            "project": path.name,
-            "tag_count": tag_engine.get_snapshot()["count"],
-        }
-    except FileExistsError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-
-
 @app.post("/api/projects/open")
 async def open_project(payload: ProjectOpenRequest):
     try:
-        path = project_store.switch_project(payload.filename)
+        project_store.switch_project(payload.filename)
         reload_tags_from_store()
+        info = project_store.get_info()
         return {
             "status": "OPENED",
-            "project": path.name,
+            **info,
             "tag_count": tag_engine.get_snapshot()["count"],
         }
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-
-
-@app.post("/api/projects/save-as")
-async def save_project_as(payload: ProjectSaveAsRequest):
-    path = project_store.save_as_project(payload.name)
-    return {
-        "status": "SAVED_AS",
-        "project": path.name,
-    }
 
 
 @app.get("/api/projects/export")
@@ -184,11 +280,12 @@ async def export_project():
 async def import_project(request: Request, filename: str = "Imported.maproj"):
     raw_bytes = await request.body()
     try:
-        path = project_store.import_project_bytes(filename, raw_bytes)
+        project_store.import_project_bytes(filename, raw_bytes)
         reload_tags_from_store()
+        info = project_store.get_info()
         return {
             "status": "IMPORTED",
-            "project": path.name,
+            **info,
             "tag_count": tag_engine.get_snapshot()["count"],
         }
     except ValueError as exc:
@@ -196,7 +293,7 @@ async def import_project(request: Request, filename: str = "Imported.maproj"):
 
 
 # ------------------------------------------------------------------
-# 3D Scene & All-in-One Workspace (Rules / Script / Laser / Workpiece)
+# 3D Scene & Workspace
 # ------------------------------------------------------------------
 @app.get("/api/scene")
 async def get_scene():
@@ -211,6 +308,12 @@ async def save_scene(payload: SceneSaveRequest):
     serialized = [obj.model_dump() for obj in payload.objects]
     project_store.save_scene(serialized)
     return {"status": "SAVED", "count": len(serialized)}
+
+
+@app.post("/api/scene/clear")
+async def clear_scene():
+    objects = project_store.clear_scene()
+    return {"status": "CLEARED", "objects": objects}
 
 
 @app.post("/api/scene/reset")

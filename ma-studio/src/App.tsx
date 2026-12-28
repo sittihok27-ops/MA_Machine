@@ -1,7 +1,7 @@
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import TrendChart, { type TrendSample } from "./components/TrendChart";
 import Machine3DStudio from "./components/Machine3DStudio";
-import ProjectModal, { type ProjectFileItem } from "./components/ProjectModal";
+import ProjectModal, { type ExampleProjectItem } from "./components/ProjectModal";
 import { DICT, type Lang } from "./i18n";
 
 type DataType = "BOOL" | "INT" | "FLOAT" | "STRING";
@@ -81,8 +81,8 @@ const EMPTY_FORM: TagFormState = {
   id: "",
   name: "",
   driver: "simulator",
-  address: "SIM_D300",
-  data_type: "FLOAT",
+  address: "X0",
+  data_type: "BOOL",
   unit: "",
   writable: true,
 };
@@ -250,6 +250,14 @@ function IconCube() {
   );
 }
 
+function IconBook() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <path d="M2.5 3h4.5a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 0 7 12H2.5V3zM13.5 3H9a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 1 9 12h4.5V3z" />
+    </svg>
+  );
+}
+
 function MenuCheckItem({
   checked,
   label,
@@ -294,13 +302,17 @@ export default function App() {
   const [monitorTab, setMonitorTab] = useState<MonitorSubTab>("watch");
   const [simActiveInBg, setSimActiveInBg] = useState<boolean>(false);
 
-  /* .maproj Project Manager State */
+  /* v2.0 Native File & Examples Manager State */
   const [projectName, setProjectName] = useState<string>("Line01_Sim.maproj");
+  const [projectPath, setProjectPath] = useState<string>("");
+  const [isUnsaved, setIsUnsaved] = useState<boolean>(false);
+  const [isExample, setIsExample] = useState<boolean>(false);
   const [projectVersion, setProjectVersion] = useState<number>(0);
-  const [projectModalMode, setProjectModalMode] = useState<"new" | "open" | "saveas" | null>(null);
-  const [projectList, setProjectList] = useState<ProjectFileItem[]>([]);
-  const [projectBusy, setProjectBusy] = useState<boolean>(false);
-  const [projectError, setProjectError] = useState<string>("");
+
+  const [examplesOpen, setExamplesOpen] = useState<boolean>(false);
+  const [examplesList, setExamplesList] = useState<ExampleProjectItem[]>([]);
+  const [examplesBusy, setExamplesBusy] = useState<boolean>(false);
+  const [examplesError, setExamplesError] = useState<string>("");
 
   const [onlineEnabled, setOnlineEnabled] = useState(true);
   const [connected, setConnected] = useState(false);
@@ -325,7 +337,7 @@ export default function App() {
       id: 1,
       time: clockNow(),
       level: "info",
-      message: "MA Machine Studio v1.1.0 initialized. All-in-One .maproj Project & Instant Sync ready.",
+      message: "MA Machine Studio v2.0 initialized. Context-aware Dynamic I/O Control ready.",
     },
   ]);
 
@@ -378,38 +390,220 @@ export default function App() {
       .then((data) => {
         if (data?.name) {
           setProjectName(data.name);
-          pushLog("ok", `Project loaded: ${data.name} (${data.tag_count} tags in .maproj store)`);
+          setProjectPath(data.path || "");
+          setIsUnsaved(Boolean(data.is_unsaved));
+          setIsExample(Boolean(data.is_example));
+          pushLog("ok", `Project loaded: ${data.name} (${data.tag_count} tags)`);
         }
       })
       .catch(() => {});
   }, [pushLog]);
 
-  /* Global Ctrl+S shortcut to save .maproj */
+  /* Native File Explorer Operations */
+  const handleSaveAsDialog = useCallback(async () => {
+    setOpenMenu(null);
+    try {
+      await saveStudioRef.current?.();
+      const res = await fetch(`${API_BASE}/api/projects/dialog/save-as`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        pushLog("alm", `SAVE AS FAILED: ${data.detail ?? res.statusText}`);
+        return;
+      }
+      if (data.status === "CANCELLED") return;
+
+      setProjectName(data.name);
+      setProjectPath(data.path || "");
+      setIsUnsaved(false);
+      setIsExample(false);
+      pushLog("ok", `PROJECT SAVED AS: ${data.path || data.name}`);
+    } catch {
+      pushLog("alm", "SAVE AS ERROR: Core Engine unreachable.");
+    }
+  }, [pushLog]);
+
+  const handleSaveProject = useCallback(async () => {
+    setOpenMenu(null);
+    if (isUnsaved || isExample) {
+      await handleSaveAsDialog();
+      return;
+    }
+    await saveStudioRef.current?.();
+  }, [isUnsaved, isExample, handleSaveAsDialog]);
+
+  const handleOpenDialog = useCallback(async () => {
+    setOpenMenu(null);
+    setExamplesOpen(false);
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/dialog/open`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        pushLog("alm", `OPEN FAILED: ${data.detail ?? res.statusText}`);
+        return;
+      }
+      if (data.status === "CANCELLED") return;
+
+      setProjectName(data.name);
+      setProjectPath(data.path || "");
+      setIsUnsaved(false);
+      setIsExample(false);
+      setTrendBuffer([]);
+      setProjectVersion((v) => v + 1);
+      pushLog("ok", `PROJECT OPENED: ${data.path || data.name} (${data.tag_count} tags)`);
+    } catch {
+      pushLog("alm", "OPEN ERROR: Core Engine unreachable.");
+    }
+  }, [pushLog]);
+
+  const handleNewBlankProject = useCallback(async () => {
+    setOpenMenu(null);
+    setExamplesOpen(false);
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/new-blank`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        pushLog("alm", `NEW PROJECT FAILED: ${data.detail ?? res.statusText}`);
+        return;
+      }
+      setProjectName(data.name || "Untitled.maproj");
+      setProjectPath("");
+      setIsUnsaved(true);
+      setIsExample(false);
+      setTrendBuffer([]);
+      setProjectVersion((v) => v + 1);
+      setAppMode("studio3d");
+      pushLog("ok", "NEW BLANK PROJECT: Started from scratch (0 parts, 0 tags).");
+    } catch {
+      pushLog("alm", "NEW PROJECT ERROR: Core Engine unreachable.");
+    }
+  }, [pushLog]);
+
+  const handleOpenExamplesModal = useCallback(async () => {
+    setOpenMenu(null);
+    setExamplesError("");
+    setExamplesOpen(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/examples`);
+      const data = await res.json();
+      if (Array.isArray(data?.examples)) {
+        setExamplesList(data.examples);
+      }
+    } catch {
+      setExamplesError(t.errNoCore);
+    }
+  }, [t.errNoCore]);
+
+  const handleSelectExample = useCallback(
+    async (exampleId: string) => {
+      setExamplesBusy(true);
+      setExamplesError("");
+      try {
+        const res = await fetch(`${API_BASE}/api/projects/examples/open`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ example_id: exampleId }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setExamplesError(data.detail ?? "Cannot load example project.");
+          return;
+        }
+        setProjectName(data.name);
+        setProjectPath(data.path || "");
+        setIsUnsaved(false);
+        setIsExample(true);
+        setTrendBuffer([]);
+        setProjectVersion((v) => v + 1);
+        setExamplesOpen(false);
+        setAppMode("studio3d");
+        pushLog("ok", `EXAMPLE LOADED: ${data.name} (${data.tag_count} tags)`);
+      } catch {
+        setExamplesError(t.errNoCore);
+      } finally {
+        setExamplesBusy(false);
+      }
+    },
+    [pushLog, t.errNoCore]
+  );
+
+  const handleExportProject = async () => {
+    setOpenMenu(null);
+    await saveStudioRef.current?.();
+    const link = document.createElement("a");
+    link.href = `${API_BASE}/api/projects/export`;
+    link.download = projectName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    pushLog("ok", `PROJECT DOWNLOADED: ${projectName}`);
+  };
+
+  const handleImportFilePicked = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await fetch(
+        `${API_BASE}/api/projects/import?filename=${encodeURIComponent(file.name)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) {
+        pushLog("alm", `IMPORT FAILED: ${json.detail ?? res.statusText}`);
+        return;
+      }
+      setProjectName(json.name);
+      setProjectPath(json.path || "");
+      setIsUnsaved(false);
+      setIsExample(false);
+      setTrendBuffer([]);
+      setProjectVersion((v) => v + 1);
+      pushLog("ok", `PROJECT IMPORTED: ${json.name} (${json.tag_count} tags)`);
+    } catch {
+      pushLog("alm", "IMPORT ERROR: Core Engine unreachable.");
+    }
+  };
+
+  /* Global Ctrl+S and Ctrl+O */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "s") {
         e.preventDefault();
-        saveStudioRef.current?.();
+        handleSaveProject();
+      } else if (key === "o") {
+        e.preventDefault();
+        handleOpenDialog();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [handleSaveProject, handleOpenDialog]);
 
-  /* Close dropdown menus on outside click */
   useEffect(() => {
     const close = () => setOpenMenu(null);
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, []);
 
-  /* Sync Quick Write input when selecting a different Tag */
   useEffect(() => {
     const found = tags.find((item) => item.id === selectedTagId);
     if (found) {
       setQuickWriteVal(found.value === null ? "" : String(found.value));
     }
-  }, [selectedTagId]);
+  }, [selectedTagId, tags]);
 
   /* Pane Drag Resizing */
   useEffect(() => {
@@ -437,7 +631,7 @@ export default function App() {
     };
   }, [dragging, panels.statusbar]);
 
-  /* WebSocket Live Connection (Event-Driven Instant Push + 500ms Heartbeat) */
+  /* WebSocket Live Connection */
   useEffect(() => {
     if (!onlineEnabled) {
       setConnected(false);
@@ -537,152 +731,6 @@ export default function App() {
       ws?.close();
     };
   }, [onlineEnabled, pushLog]);
-
-  /* ================================================================
-     .maproj Project Manager Handlers (New / Open / Save / Save As / Export / Import)
-     ================================================================ */
-  const fetchProjectList = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/projects`);
-      const data = await res.json();
-      if (Array.isArray(data?.projects)) {
-        setProjectList(data.projects);
-      }
-    } catch {
-      setProjectError(t.errNoCore);
-    }
-  };
-
-  const openProjectModal = async (mode: "new" | "open" | "saveas") => {
-    setOpenMenu(null);
-    setProjectError("");
-    if (mode === "open") {
-      await fetchProjectList();
-    }
-    setProjectModalMode(mode);
-  };
-
-  const handleSaveProject = async () => {
-    setOpenMenu(null);
-    await saveStudioRef.current?.();
-  };
-
-  const handleCreateProject = async (name: string, template: "coupled_laser" | "blank") => {
-    setProjectBusy(true);
-    setProjectError("");
-    try {
-      const res = await fetch(`${API_BASE}/api/projects/new`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, template }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setProjectError(json.detail ?? "Cannot create project.");
-        return;
-      }
-      setProjectName(json.project);
-      setTrendBuffer([]);
-      setProjectVersion((v) => v + 1);
-      setProjectModalMode(null);
-      pushLog("ok", `NEW PROJECT CREATED: ${json.project} (${template})`);
-    } catch {
-      setProjectError(t.errNoCore);
-    } finally {
-      setProjectBusy(false);
-    }
-  };
-
-  const handleOpenProject = async (filename: string) => {
-    setProjectBusy(true);
-    setProjectError("");
-    try {
-      const res = await fetch(`${API_BASE}/api/projects/open`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setProjectError(json.detail ?? "Cannot open project.");
-        return;
-      }
-      setProjectName(json.project);
-      setTrendBuffer([]);
-      setProjectVersion((v) => v + 1);
-      setProjectModalMode(null);
-      pushLog("ok", `PROJECT OPENED: ${json.project} (${json.tag_count} tags)`);
-    } catch {
-      setProjectError(t.errNoCore);
-    } finally {
-      setProjectBusy(false);
-    }
-  };
-
-  const handleSaveProjectAs = async (newName: string) => {
-    setProjectBusy(true);
-    setProjectError("");
-    try {
-      await saveStudioRef.current?.();
-      const res = await fetch(`${API_BASE}/api/projects/save-as`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setProjectError(json.detail ?? "Cannot save project copy.");
-        return;
-      }
-      setProjectName(json.project);
-      setProjectModalMode(null);
-      pushLog("ok", `PROJECT SAVED AS: ${json.project}`);
-    } catch {
-      setProjectError(t.errNoCore);
-    } finally {
-      setProjectBusy(false);
-    }
-  };
-
-  const handleExportProject = async () => {
-    setOpenMenu(null);
-    await saveStudioRef.current?.();
-    const link = document.createElement("a");
-    link.href = `${API_BASE}/api/projects/export`;
-    link.download = projectName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    pushLog("ok", `PROJECT EXPORTED: ${projectName}`);
-  };
-
-  const handleImportFilePicked = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    try {
-      const buf = await file.arrayBuffer();
-      const res = await fetch(
-        `${API_BASE}/api/projects/import?filename=${encodeURIComponent(file.name)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: buf,
-        }
-      );
-      const json = await res.json();
-      if (!res.ok) {
-        pushLog("alm", `IMPORT FAILED: ${json.detail ?? res.statusText}`);
-        return;
-      }
-      setProjectName(json.project);
-      setTrendBuffer([]);
-      setProjectVersion((v) => v + 1);
-      pushLog("ok", `PROJECT IMPORTED: ${json.project} (${json.tag_count} tags)`);
-    } catch {
-      pushLog("alm", "IMPORT ERROR: Core Engine unreachable.");
-    }
-  };
 
   const writeTag = async (tagId: string, value: boolean | number | string) => {
     try {
@@ -828,6 +876,12 @@ export default function App() {
 
   const getTag = (id: string) => tags.find((item) => item.id === id);
 
+  /* Detect which legacy/example tags exist so blank/custom projects stay 100% clean */
+  const hasSysRun = Boolean(getTag("SYS.RUN_CMD"));
+  const hasConvSpeed = Boolean(getTag("CONV.SPEED_HZ"));
+  const hasMotorTemp = Boolean(getTag("MOTOR.TEMP_C"));
+  const hasVisionQc = Boolean(getTag("QC.OK_COUNT") || getTag("QC.NG_COUNT"));
+
   const isRunning = Boolean(getTag("SYS.RUN_CMD")?.value);
   const currentSpeed = Number(getTag("CONV.SPEED_HZ")?.value ?? 0);
   const motorTemp = Number(getTag("MOTOR.TEMP_C")?.value ?? 0);
@@ -849,6 +903,7 @@ export default function App() {
 
   const unackedCount = alarms.filter((a) => !a.acknowledged || a.active).length;
   const numericTags = tags.filter((item) => item.data_type === "FLOAT" || item.data_type === "INT");
+  const customBoolTags = tags.filter((item) => item.data_type === "BOOL" && item.writable);
 
   const filteredTags = tags.filter((item) => {
     const q = searchQuery.trim().toLowerCase();
@@ -861,9 +916,18 @@ export default function App() {
     );
   });
 
+  const projectDisplayLabel = isUnsaved
+    ? `${projectName} *`
+    : isExample
+    ? `${projectName} [EXAMPLE]`
+    : projectName;
+
+  /* Context-aware Right Panel: Auto-hide during 3D EDIT & Tag Config so viewport stays spacious! */
+  const showRightControlPanel =
+    panels.control && (appMode === "monitor" || (appMode === "studio3d" && simActiveInBg));
+
   return (
     <div className="ide-shell">
-      {/* Hidden File Input for Importing .maproj */}
       <input
         ref={importInputRef}
         type="file"
@@ -872,21 +936,19 @@ export default function App() {
         onChange={handleImportFilePicked}
       />
 
-      {/* Project Manager Modal (New / Open / Save As) */}
       <ProjectModal
-        mode={projectModalMode}
+        open={examplesOpen}
         lang={lang}
-        currentProject={projectName}
-        projects={projectList}
-        busy={projectBusy}
-        error={projectError}
-        onClose={() => setProjectModalMode(null)}
-        onCreate={handleCreateProject}
-        onOpen={handleOpenProject}
-        onSaveAs={handleSaveProjectAs}
+        examples={examplesList}
+        busy={examplesBusy}
+        error={examplesError}
+        onClose={() => setExamplesOpen(false)}
+        onSelectExample={handleSelectExample}
+        onNewBlank={handleNewBlankProject}
+        onBrowseDisk={handleOpenDialog}
       />
 
-      {/* 1. Native Menu Bar + Center Mode Switcher + Language/Theme Controls */}
+      {/* 1. Native Menu Bar */}
       <nav className="menubar" onClick={(e) => e.stopPropagation()}>
         <div className="menu-left">
           <div className="app-mark">
@@ -894,7 +956,6 @@ export default function App() {
             <span>MA STUDIO</span>
           </div>
 
-          {/* FILE MENU (GX Works3 Style .maproj Project Operations) */}
           <div className="menu-group">
             <button
               className={`menu-trigger ${openMenu === "file" ? "open" : ""}`}
@@ -904,11 +965,17 @@ export default function App() {
             </button>
             {openMenu === "file" && (
               <div className="menu-dropdown">
-                <button className="menu-item" onClick={() => openProjectModal("new")}>
+                <button className="menu-item" onClick={handleNewBlankProject}>
                   <span>{t.newProject}</span>
                 </button>
-                <button className="menu-item" onClick={() => openProjectModal("open")}>
+                <button className="menu-item" onClick={handleOpenDialog}>
                   <span>{t.openProject}</span>
+                  <span className="mono" style={{ opacity: 0.65, fontSize: 10 }}>
+                    Ctrl+O
+                  </span>
+                </button>
+                <button className="menu-item" onClick={handleOpenExamplesModal}>
+                  <span>{t.openExample}</span>
                 </button>
                 <div className="menu-sep" />
                 <button className="menu-item" onClick={handleSaveProject}>
@@ -917,7 +984,7 @@ export default function App() {
                     Ctrl+S
                   </span>
                 </button>
-                <button className="menu-item" onClick={() => openProjectModal("saveas")}>
+                <button className="menu-item" onClick={handleSaveAsDialog}>
                   <span>{t.saveProjectAs}</span>
                 </button>
                 <div className="menu-sep" />
@@ -943,9 +1010,9 @@ export default function App() {
                 >
                   <span>{t.newTag}</span>
                 </button>
-                <button className="menu-item" disabled>
+                <button className="menu-item" disabled title={projectPath || projectName}>
                   <span>
-                    {t.activeFile}: {projectName}
+                    {t.activeFile}: {projectDisplayLabel}
                   </span>
                 </button>
                 <div className="menu-sep" />
@@ -962,7 +1029,6 @@ export default function App() {
             )}
           </div>
 
-          {/* VIEW MENU — REAL CHECKBOX TOGGLES */}
           <div className="menu-group">
             <button
               className={`menu-trigger ${openMenu === "view" ? "open" : ""}`}
@@ -1049,7 +1115,6 @@ export default function App() {
             )}
           </div>
 
-          {/* ONLINE MENU */}
           <div className="menu-group">
             <button
               className={`menu-trigger ${openMenu === "online" ? "open" : ""}`}
@@ -1068,31 +1133,35 @@ export default function App() {
                 >
                   <span>{onlineEnabled ? t.disconnectCore : t.connectCore}</span>
                 </button>
-                <div className="menu-sep" />
-                <button
-                  className="menu-item"
-                  onClick={() => {
-                    writeTag("SYS.RUN_CMD", true);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span>{t.startMachineCmd}</span>
-                </button>
-                <button
-                  className="menu-item"
-                  onClick={() => {
-                    writeTag("SYS.RUN_CMD", false);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span>{t.stopMachineCmd}</span>
-                </button>
+                {hasSysRun && (
+                  <>
+                    <div className="menu-sep" />
+                    <button
+                      className="menu-item"
+                      onClick={() => {
+                        writeTag("SYS.RUN_CMD", true);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{t.startMachineCmd}</span>
+                    </button>
+                    <button
+                      className="menu-item"
+                      onClick={() => {
+                        writeTag("SYS.RUN_CMD", false);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{t.stopMachineCmd}</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
         </div>
 
-        {/* CENTER: CLEAN 3-MODE WORKSPACE SWITCHER */}
+        {/* CENTER: CLEAN 3-MODE WORKSPACE SWITCHER + QUICK EXAMPLES */}
         <div className="mode-switcher-bar">
           <button
             className={`mode-pill-btn ${appMode === "monitor" ? "active" : ""}`}
@@ -1118,9 +1187,17 @@ export default function App() {
             <IconTag />
             <span>{t.modeConfig}</span>
           </button>
+          <span style={{ color: "var(--border)", padding: "0 2px" }}>|</span>
+          <button
+            className="mode-pill-btn"
+            onClick={handleOpenExamplesModal}
+            title={t.openExample}
+          >
+            <IconBook />
+            <span>{t.examplesBtn}</span>
+          </button>
         </div>
 
-        {/* RIGHT: QUICK LANGUAGE, ACCENT & THEME */}
         <div className="menu-right-tools">
           <button
             className="mini-bar-btn mono"
@@ -1149,7 +1226,7 @@ export default function App() {
         </div>
       </nav>
 
-      {/* 2. Optional Quick Action Toolbar */}
+      {/* 2. Quick Action Toolbar — Adapts dynamically to tags in project */}
       {panels.toolbar && (
         <div className="toolbar">
           <div className="toolbar-group">
@@ -1161,23 +1238,25 @@ export default function App() {
               <span>{connected ? t.online : onlineEnabled ? t.reconnecting : t.offline}</span>
             </button>
 
-            <div className="tb-sep" />
-
-            <button
-              className={`tb-btn ${isRunning ? "active-run" : ""}`}
-              onClick={() => writeTag("SYS.RUN_CMD", true)}
-            >
-              <IconPlay />
-              <span>{t.run}</span>
-            </button>
-
-            <button
-              className={`tb-btn ${!isRunning ? "active-stop" : ""}`}
-              onClick={() => writeTag("SYS.RUN_CMD", false)}
-            >
-              <IconStop />
-              <span>{t.stop}</span>
-            </button>
+            {hasSysRun && (
+              <>
+                <div className="tb-sep" />
+                <button
+                  className={`tb-btn ${isRunning ? "active-run" : ""}`}
+                  onClick={() => writeTag("SYS.RUN_CMD", true)}
+                >
+                  <IconPlay />
+                  <span>{t.run}</span>
+                </button>
+                <button
+                  className={`tb-btn ${!isRunning ? "active-stop" : ""}`}
+                  onClick={() => writeTag("SYS.RUN_CMD", false)}
+                >
+                  <IconStop />
+                  <span>{t.stop}</span>
+                </button>
+              </>
+            )}
 
             <div className="tb-sep" />
 
@@ -1196,23 +1275,33 @@ export default function App() {
           </div>
 
           <div className="tb-telemetry mono">
-            <span>
-              SPEED: <strong>{currentSpeed.toFixed(1)} Hz</strong>
-            </span>
-            <span>
-              TEMP:{" "}
-              <strong style={{ color: tempColor }}>{motorTemp.toFixed(1)} °C</strong>
-            </span>
-            <span>
-              QC: <strong>{okCount}/{totalCount}</strong>
-            </span>
+            {hasConvSpeed && (
+              <span>
+                SPEED: <strong>{currentSpeed.toFixed(1)} Hz</strong>
+              </span>
+            )}
+            {hasMotorTemp && (
+              <span>
+                TEMP:{" "}
+                <strong style={{ color: tempColor }}>{motorTemp.toFixed(1)} °C</strong>
+              </span>
+            )}
+            {hasVisionQc && (
+              <span>
+                QC: <strong>{okCount}/{totalCount}</strong>
+              </span>
+            )}
+            {!hasConvSpeed && !hasMotorTemp && !hasVisionQc && (
+              <span>
+                {t.project}: <strong>{projectDisplayLabel}</strong> ({tags.length} {t.tags})
+              </span>
+            )}
           </div>
         </div>
       )}
 
       {/* 3. Main Workspace Row */}
       <div className="workspace-row">
-        {/* Optional Left Panel: Project Explorer */}
         {panels.explorer && (
           <>
             <aside className="pane" style={{ width: leftWidth }}>
@@ -1231,7 +1320,7 @@ export default function App() {
                   <div className="tree-section">
                     <div className="tree-folder">
                       <IconFolder />
-                      <span>{projectName}</span>
+                      <span>{projectDisplayLabel}</span>
                     </div>
                     <div
                       className={`tree-node ${appMode === "monitor" && monitorTab === "watch" ? "active" : ""}`}
@@ -1398,77 +1487,88 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {tags.map((tag) => {
-                        const isBool = tag.data_type === "BOOL";
-                        const isAlarmTag = tag.id.startsWith("ALM.");
-                        const isSel = selectedTag?.id === tag.id;
-                        return (
-                          <tr
-                            key={tag.id}
-                            className={isSel ? "selected" : ""}
-                            onClick={() => setSelectedTagId(tag.id)}
+                      {tags.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={9}
+                            style={{ textAlign: "center", padding: 28, color: "var(--text-muted)" }}
                           >
-                            <td className="mono" style={{ fontWeight: 600 }}>
-                              {tag.id}
-                            </td>
-                            <td style={{ color: "var(--text-secondary)" }}>{tag.name}</td>
-                            <td className="mono" style={{ color: "var(--text-muted)" }}>
-                              {tag.driver}
-                            </td>
-                            <td className="mono" style={{ color: "var(--text-muted)" }}>
-                              {tag.address}
-                            </td>
-                            <td className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
-                              {tag.data_type}
-                            </td>
-                            <td className="mono">
-                              {isBool ? (
-                                <span
-                                  className={`state-chip ${
-                                    tag.value
-                                      ? isAlarmTag
-                                        ? "state-alm"
-                                        : "state-on"
-                                      : "state-off"
-                                  }`}
-                                >
-                                  <span className="led" />
-                                  {tag.value ? (isAlarmTag ? "ALARM" : "ON (1)") : "OFF (0)"}
-                                </span>
-                              ) : (
-                                <strong>
-                                  {typeof tag.value === "number" && tag.data_type === "FLOAT"
-                                    ? tag.value.toFixed(2)
-                                    : String(tag.value)}
-                                </strong>
-                              )}
-                            </td>
-                            <td className="mono" style={{ color: "var(--text-muted)" }}>
-                              {tag.unit || "-"}
-                            </td>
-                            <td
-                              className={
-                                tag.quality === "GOOD"
-                                  ? "qual-good"
-                                  : tag.quality === "BAD"
-                                  ? "qual-bad"
-                                  : "qual-unc"
-                              }
+                            {t.noTagsBlank}
+                          </td>
+                        </tr>
+                      ) : (
+                        tags.map((tag) => {
+                          const isBool = tag.data_type === "BOOL";
+                          const isAlarmTag = tag.id.startsWith("ALM.");
+                          const isSel = selectedTag?.id === tag.id;
+                          return (
+                            <tr
+                              key={tag.id}
+                              className={isSel ? "selected" : ""}
+                              onClick={() => setSelectedTagId(tag.id)}
                             >
-                              {tag.quality}
-                            </td>
-                            <td
-                              className="mono"
-                              style={{
-                                color: tag.writable ? "var(--status-warn)" : "var(--text-muted)",
-                                fontWeight: tag.writable ? 700 : 400,
-                              }}
-                            >
-                              {tag.writable ? "R/W" : "R"}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                              <td className="mono" style={{ fontWeight: 600 }}>
+                                {tag.id}
+                              </td>
+                              <td style={{ color: "var(--text-secondary)" }}>{tag.name}</td>
+                              <td className="mono" style={{ color: "var(--text-muted)" }}>
+                                {tag.driver}
+                              </td>
+                              <td className="mono" style={{ color: "var(--text-muted)" }}>
+                                {tag.address}
+                              </td>
+                              <td className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
+                                {tag.data_type}
+                              </td>
+                              <td className="mono">
+                                {isBool ? (
+                                  <span
+                                    className={`state-chip ${
+                                      tag.value
+                                        ? isAlarmTag
+                                          ? "state-alm"
+                                          : "state-on"
+                                        : "state-off"
+                                    }`}
+                                  >
+                                    <span className="led" />
+                                    {tag.value ? (isAlarmTag ? "ALARM" : "ON (1)") : "OFF (0)"}
+                                  </span>
+                                ) : (
+                                  <strong>
+                                    {typeof tag.value === "number" && tag.data_type === "FLOAT"
+                                      ? tag.value.toFixed(2)
+                                      : String(tag.value)}
+                                  </strong>
+                                )}
+                              </td>
+                              <td className="mono" style={{ color: "var(--text-muted)" }}>
+                                {tag.unit || "-"}
+                              </td>
+                              <td
+                                className={
+                                  tag.quality === "GOOD"
+                                    ? "qual-good"
+                                    : tag.quality === "BAD"
+                                    ? "qual-bad"
+                                    : "qual-unc"
+                                }
+                              >
+                                {tag.quality}
+                              </td>
+                              <td
+                                className="mono"
+                                style={{
+                                  color: tag.writable ? "var(--status-warn)" : "var(--text-muted)",
+                                  fontWeight: tag.writable ? 700 : 400,
+                                }}
+                              >
+                                {tag.writable ? "R/W" : "R"}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -1562,7 +1662,7 @@ export default function App() {
             </>
           )}
 
-          {/* MODE 2: 3D STUDIO (KEEP-ALIVE MOUNTED SO SIM NEVER RESETS ON TAB SWITCH!) */}
+          {/* MODE 2: 3D STUDIO (KEEP-ALIVE MOUNTED) */}
           <div
             style={{
               display: appMode === "studio3d" ? "flex" : "none",
@@ -1573,7 +1673,7 @@ export default function App() {
           >
             <Machine3DStudio
               apiBase={API_BASE}
-              projectName={projectName}
+              projectName={projectDisplayLabel}
               projectVersion={projectVersion}
               theme={theme}
               lang={lang}
@@ -1603,7 +1703,7 @@ export default function App() {
                   />
                 </div>
                 <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  STORE: {projectName} ({filteredTags.length}/{tags.length})
+                  STORE: {projectDisplayLabel} ({filteredTags.length}/{tags.length})
                 </span>
               </div>
 
@@ -1629,7 +1729,7 @@ export default function App() {
                       <label>{t.lblTagId}</label>
                       <input
                         className="eng-input mono"
-                        placeholder="e.g. LASER.ENABLE"
+                        placeholder="e.g. X0 / M0 / Y0"
                         disabled={formMode === "edit"}
                         value={formState.id}
                         onChange={(e) => setFormState({ ...formState, id: e.target.value })}
@@ -1639,7 +1739,7 @@ export default function App() {
                       <label>{t.lblDesc}</label>
                       <input
                         className="eng-input"
-                        placeholder="e.g. Laser Marking Enable"
+                        placeholder="e.g. Part Sensor / Drill Motor"
                         value={formState.name}
                         onChange={(e) => setFormState({ ...formState, name: e.target.value })}
                       />
@@ -1661,7 +1761,7 @@ export default function App() {
                       <label>{t.lblAddress}</label>
                       <input
                         className="eng-input mono"
-                        placeholder="e.g. SIM_D300 / D100 / M10"
+                        placeholder="e.g. X0 / Y0 / M0 / D100"
                         value={formState.address}
                         onChange={(e) => setFormState({ ...formState, address: e.target.value })}
                       />
@@ -1728,56 +1828,67 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredTags.map((tag) => (
-                      <tr
-                        key={tag.id}
-                        className={selectedTag?.id === tag.id ? "selected" : ""}
-                        onClick={() => setSelectedTagId(tag.id)}
-                      >
-                        <td className="mono" style={{ fontWeight: 600 }}>
-                          {tag.id}
-                        </td>
-                        <td style={{ color: "var(--text-secondary)" }}>{tag.name}</td>
-                        <td className="mono">{tag.driver}</td>
-                        <td className="mono">{tag.address}</td>
-                        <td className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
-                          {tag.data_type}
-                        </td>
-                        <td className="mono">{tag.unit || "-"}</td>
+                    {filteredTags.length === 0 ? (
+                      <tr>
                         <td
-                          className="mono"
-                          style={{
-                            color: tag.writable ? "var(--status-warn)" : "var(--text-muted)",
-                            fontWeight: tag.writable ? 700 : 400,
-                          }}
+                          colSpan={8}
+                          style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}
                         >
-                          {tag.writable ? "R/W" : "R"}
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            <button
-                              className="eng-btn sm"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openEditForm(tag);
-                              }}
-                            >
-                              <IconEdit />
-                              <span>{t.edit}</span>
-                            </button>
-                            <button
-                              className="eng-btn sm danger"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteTag(tag);
-                              }}
-                            >
-                              <IconTrash />
-                            </button>
-                          </div>
+                          {t.noTagsBlank}
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredTags.map((tag) => (
+                        <tr
+                          key={tag.id}
+                          className={selectedTag?.id === tag.id ? "selected" : ""}
+                          onClick={() => setSelectedTagId(tag.id)}
+                        >
+                          <td className="mono" style={{ fontWeight: 600 }}>
+                            {tag.id}
+                          </td>
+                          <td style={{ color: "var(--text-secondary)" }}>{tag.name}</td>
+                          <td className="mono">{tag.driver}</td>
+                          <td className="mono">{tag.address}</td>
+                          <td className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
+                            {tag.data_type}
+                          </td>
+                          <td className="mono">{tag.unit || "-"}</td>
+                          <td
+                            className="mono"
+                            style={{
+                              color: tag.writable ? "var(--status-warn)" : "var(--text-muted)",
+                              fontWeight: tag.writable ? 700 : 400,
+                            }}
+                          >
+                            {tag.writable ? "R/W" : "R"}
+                          </td>
+                          <td>
+                            <div className="row-actions">
+                              <button
+                                className="eng-btn sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditForm(tag);
+                                }}
+                              >
+                                <IconEdit />
+                                <span>{t.edit}</span>
+                              </button>
+                              <button
+                                className="eng-btn sm danger"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteTag(tag);
+                                }}
+                              >
+                                <IconTrash />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1785,8 +1896,8 @@ export default function App() {
           )}
         </section>
 
-        {/* Optional Right Panel: Machine Control & Inspector */}
-        {panels.control && (
+        {/* Right Panel: Auto-hidden during 3D EDIT & Tag Config; Dynamic Live I/O Panel */}
+        {showRightControlPanel && (
           <>
             <div
               className={`resizer-v ${dragging === "right" ? "dragging" : ""}`}
@@ -1806,148 +1917,243 @@ export default function App() {
               </div>
               <div className="pane-scroll">
                 <div className="inspector-body">
-                  {/* Operation Control */}
-                  <div className="group-box">
-                    <div className="group-head">
-                      <span>{t.machineOp}</span>
-                      <span className="mono">SYS.RUN_CMD</span>
-                    </div>
-                    <div className="group-content">
-                      <div className="btn-pair">
-                        <button
-                          className={`eng-btn ${isRunning ? "run-active" : ""}`}
-                          onClick={() => writeTag("SYS.RUN_CMD", true)}
-                        >
-                          <IconPlay />
-                          <span>{t.start}</span>
-                        </button>
-                        <button
-                          className={`eng-btn ${!isRunning ? "stop-active" : ""}`}
-                          onClick={() => writeTag("SYS.RUN_CMD", false)}
-                        >
-                          <IconStop />
-                          <span>{t.stop}</span>
+                  {/* Empty Project Prompt */}
+                  {tags.length === 0 && (
+                    <div className="group-box">
+                      <div className="group-head">
+                        <span>{lang === "th" ? "ยังไม่มี Tag ในโปรเจกต์" : "No Project Tags"}</span>
+                      </div>
+                      <div className="group-content" style={{ gap: 8 }}>
+                        <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.45 }}>
+                          {lang === "th"
+                            ? "สร้าง Tag เอง (เช่น X0, M0, Y0) เพื่อใช้กดสั่งงานหรือดูสถานะเครื่องจักรสดๆ จากแผงนี้"
+                            : "Create your own PLC/Sensor tags (e.g. X0, M0, Y0) to control and monitor your machine here."}
+                        </div>
+                        <button className="eng-btn sm primary" onClick={openCreateForm}>
+                          <IconPlus />
+                          <span>{lang === "th" ? "สร้าง Tag แรกเลย" : "Create First Tag"}</span>
                         </button>
                       </div>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Inverter Setpoint */}
-                  <div className="group-box">
-                    <div className="group-head">
-                      <span>{t.conveyorInv}</span>
-                      <span className="mono">CONV.SPEED_HZ</span>
-                    </div>
-                    <div className="group-content">
-                      <div className="readout-row">
-                        <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                          {t.outputFreq}
-                        </span>
-                        <div className="mono">
-                          <span className="readout-val">{currentSpeed.toFixed(1)}</span>
-                          <span className="readout-unit">Hz</span>
+                  {/* Legacy/Example Specialized Widgets (Rendered ONLY when those tags exist) */}
+                  {hasSysRun && (
+                    <div className="group-box">
+                      <div className="group-head">
+                        <span>{t.machineOp}</span>
+                        <span className="mono">SYS.RUN_CMD</span>
+                      </div>
+                      <div className="group-content">
+                        <div className="btn-pair">
+                          <button
+                            className={`eng-btn ${isRunning ? "run-active" : ""}`}
+                            onClick={() => writeTag("SYS.RUN_CMD", true)}
+                          >
+                            <IconPlay />
+                            <span>{t.start}</span>
+                          </button>
+                          <button
+                            className={`eng-btn ${!isRunning ? "stop-active" : ""}`}
+                            onClick={() => writeTag("SYS.RUN_CMD", false)}
+                          >
+                            <IconStop />
+                            <span>{t.stop}</span>
+                          </button>
                         </div>
                       </div>
-                      <input
-                        className="eng-slider"
-                        type="range"
-                        min={0}
-                        max={60}
-                        step={1}
-                        value={Number(speedInput) || 0}
-                        onChange={(e) => {
-                          setSpeedInput(e.target.value);
-                          writeTag("CONV.SPEED_HZ", Number(e.target.value));
-                        }}
-                      />
-                      <div className="input-row">
+                    </div>
+                  )}
+
+                  {hasConvSpeed && (
+                    <div className="group-box">
+                      <div className="group-head">
+                        <span>{t.conveyorInv}</span>
+                        <span className="mono">CONV.SPEED_HZ</span>
+                      </div>
+                      <div className="group-content">
+                        <div className="readout-row">
+                          <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                            {t.outputFreq}
+                          </span>
+                          <div className="mono">
+                            <span className="readout-val">{currentSpeed.toFixed(1)}</span>
+                            <span className="readout-unit">Hz</span>
+                          </div>
+                        </div>
                         <input
-                          className="eng-input mono"
-                          type="number"
+                          className="eng-slider"
+                          type="range"
                           min={0}
                           max={60}
-                          value={speedInput}
-                          onChange={(e) => setSpeedInput(e.target.value)}
+                          step={1}
+                          value={Number(speedInput) || 0}
+                          onChange={(e) => {
+                            setSpeedInput(e.target.value);
+                            writeTag("CONV.SPEED_HZ", Number(e.target.value));
+                          }}
                         />
-                        <button
-                          className="eng-btn primary"
-                          onClick={() => writeTag("CONV.SPEED_HZ", Number(speedInput))}
-                        >
-                          {t.write}
-                        </button>
+                        <div className="input-row">
+                          <input
+                            className="eng-input mono"
+                            type="number"
+                            min={0}
+                            max={60}
+                            value={speedInput}
+                            onChange={(e) => setSpeedInput(e.target.value)}
+                          />
+                          <button
+                            className="eng-btn primary"
+                            onClick={() => writeTag("CONV.SPEED_HZ", Number(speedInput))}
+                          >
+                            {t.write}
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Thermal Telemetry */}
-                  <div className="group-box">
-                    <div className="group-head">
-                      <span>{t.motorThermal}</span>
-                      <span className="mono">75.0 °C</span>
-                    </div>
-                    <div className="group-content">
-                      <div className="readout-row">
-                        <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                          {t.windingTemp}
-                        </span>
-                        <div className="mono">
-                          <span className="readout-val" style={{ color: tempColor }}>
-                            {motorTemp.toFixed(2)}
+                  {hasMotorTemp && (
+                    <div className="group-box">
+                      <div className="group-head">
+                        <span>{t.motorThermal}</span>
+                        <span className="mono">75.0 °C</span>
+                      </div>
+                      <div className="group-content">
+                        <div className="readout-row">
+                          <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                            {t.windingTemp}
                           </span>
-                          <span className="readout-unit">°C</span>
+                          <div className="mono">
+                            <span className="readout-val" style={{ color: tempColor }}>
+                              {motorTemp.toFixed(2)}
+                            </span>
+                            <span className="readout-unit">°C</span>
+                          </div>
+                        </div>
+                        <div className="meter-track">
+                          <div
+                            className="meter-fill"
+                            style={{ width: `${tempPercent}%`, background: tempColor }}
+                          />
+                          <div
+                            className="meter-limit-tick"
+                            style={{ left: `${limitTickPercent}%` }}
+                            title="Alarm Limit: 75.0 °C"
+                          />
+                        </div>
+                        <div className="meter-scale mono">
+                          <span>0°C</span>
+                          <span>45°C</span>
+                          <span style={{ color: "var(--status-alm)" }}>75°C</span>
+                          <span>90°C</span>
                         </div>
                       </div>
-                      <div className="meter-track">
-                        <div
-                          className="meter-fill"
-                          style={{ width: `${tempPercent}%`, background: tempColor }}
-                        />
-                        <div
-                          className="meter-limit-tick"
-                          style={{ left: `${limitTickPercent}%` }}
-                          title="Alarm Limit: 75.0 °C"
-                        />
-                      </div>
-                      <div className="meter-scale mono">
-                        <span>0°C</span>
-                        <span>45°C</span>
-                        <span style={{ color: "var(--status-alm)" }}>75°C</span>
-                        <span>90°C</span>
-                      </div>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Vision QC Counter */}
-                  <div className="group-box">
-                    <div className="group-head">
-                      <span>{t.visionQc}</span>
-                      <span className="mono">
-                        {t.total} {totalCount}
-                      </span>
-                    </div>
-                    <div className="group-content">
-                      <div className="qc-matrix">
-                        <div className="qc-cell">
-                          <div className="qc-val mono" style={{ color: "var(--status-run)" }}>
-                            {okCount}
+                  {hasVisionQc && (
+                    <div className="group-box">
+                      <div className="group-head">
+                        <span>{t.visionQc}</span>
+                        <span className="mono">
+                          {t.total} {totalCount}
+                        </span>
+                      </div>
+                      <div className="group-content">
+                        <div className="qc-matrix">
+                          <div className="qc-cell">
+                            <div className="qc-val mono" style={{ color: "var(--status-run)" }}>
+                              {okCount}
+                            </div>
+                            <div className="qc-lbl">OK</div>
                           </div>
-                          <div className="qc-lbl">OK</div>
-                        </div>
-                        <div className="qc-cell">
-                          <div className="qc-val mono" style={{ color: "var(--status-alm)" }}>
-                            {ngCount}
+                          <div className="qc-cell">
+                            <div className="qc-val mono" style={{ color: "var(--status-alm)" }}>
+                              {ngCount}
+                            </div>
+                            <div className="qc-lbl">NG</div>
                           </div>
-                          <div className="qc-lbl">NG</div>
-                        </div>
-                        <div className="qc-cell">
-                          <div className="qc-val mono" style={{ color: "var(--accent)" }}>
-                            {yieldPct}%
+                          <div className="qc-cell">
+                            <div className="qc-val mono" style={{ color: "var(--accent)" }}>
+                              {yieldPct}%
+                            </div>
+                            <div className="qc-lbl">{t.yield}</div>
                           </div>
-                          <div className="qc-lbl">{t.yield}</div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  )}
+
+                  {/* Dynamic Quick I/O Switchboard for ALL Writable BOOL Tags */}
+                  {customBoolTags.length > 0 && (
+                    <div className="group-box">
+                      <div className="group-head">
+                        <span>{lang === "th" ? "สวิตช์สั่งงาน I/O สด" : "Live I/O Switches"}</span>
+                        <span className="mono">{customBoolTags.length} BOOL</span>
+                      </div>
+                      <div className="group-content" style={{ gap: 4 }}>
+                        {customBoolTags.map((tag) => {
+                          const on = Boolean(tag.value);
+                          return (
+                            <div
+                              key={tag.id}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 6,
+                                padding: "3px 5px",
+                                borderRadius: 2,
+                                background:
+                                  selectedTag?.id === tag.id
+                                    ? "var(--bg-row-selected)"
+                                    : "var(--bg-surface)",
+                                border: "1px solid var(--border-subtle)",
+                                cursor: "pointer",
+                              }}
+                              onClick={() => setSelectedTagId(tag.id)}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div
+                                  className="mono"
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                  }}
+                                >
+                                  {tag.id}
+                                </div>
+                                <div
+                                  style={{
+                                    fontSize: 9.5,
+                                    color: "var(--text-muted)",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {tag.name}
+                                </div>
+                              </div>
+                              <button
+                                className={`eng-btn sm mono ${on ? "run-active" : ""}`}
+                                style={{ minWidth: 54, height: 22, fontSize: 10 }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  writeTag(tag.id, !on);
+                                }}
+                              >
+                                {on ? "ON (1)" : "OFF (0)"}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Selected Tag Properties + Quick Force */}
                   {selectedTag && (
@@ -2059,8 +2265,8 @@ export default function App() {
         <footer className={`statusbar mono ${connected ? "" : "offline"}`}>
           <div className="sb-group">
             <span className="sb-item">{connected ? t.coreOnline : t.coreOffline}</span>
-            <span className="sb-item">
-              {t.project}: {projectName}
+            <span className="sb-item" title={projectPath || projectName}>
+              {t.project}: {projectDisplayLabel}
             </span>
             <span className="sb-item">
               {t.tags}: {tags.length}

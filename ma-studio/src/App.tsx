@@ -1,6 +1,7 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import TrendChart, { type TrendSample } from "./components/TrendChart";
 import Machine3DStudio from "./components/Machine3DStudio";
+import ProjectModal, { type ProjectFileItem } from "./components/ProjectModal";
 import { DICT, type Lang } from "./i18n";
 
 type DataType = "BOOL" | "INT" | "FLOAT" | "STRING";
@@ -293,7 +294,14 @@ export default function App() {
   const [monitorTab, setMonitorTab] = useState<MonitorSubTab>("watch");
   const [simActiveInBg, setSimActiveInBg] = useState<boolean>(false);
 
-  const [projectName, setProjectName] = useState<string>("Line01_Sim.ma");
+  /* .maproj Project Manager State */
+  const [projectName, setProjectName] = useState<string>("Line01_Sim.maproj");
+  const [projectVersion, setProjectVersion] = useState<number>(0);
+  const [projectModalMode, setProjectModalMode] = useState<"new" | "open" | "saveas" | null>(null);
+  const [projectList, setProjectList] = useState<ProjectFileItem[]>([]);
+  const [projectBusy, setProjectBusy] = useState<boolean>(false);
+  const [projectError, setProjectError] = useState<string>("");
+
   const [onlineEnabled, setOnlineEnabled] = useState(true);
   const [connected, setConnected] = useState(false);
   const [tags, setTags] = useState<TagItem[]>([]);
@@ -317,7 +325,7 @@ export default function App() {
       id: 1,
       time: clockNow(),
       level: "info",
-      message: "MA Machine Studio v1.0.0 initialized. Visual Logic, Script & Background 3D Sim ready.",
+      message: "MA Machine Studio v1.1.0 initialized. All-in-One .maproj Project & Instant Sync ready.",
     },
   ]);
 
@@ -330,13 +338,15 @@ export default function App() {
   const prevOverheatRef = useRef(false);
   const initSpeedRef = useRef(false);
   const idCounterRef = useRef(2);
+  const saveStudioRef = useRef<(() => Promise<boolean>) | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const t = DICT[lang];
 
-  const pushLog = (level: LogEntry["level"], message: string) => {
+  const pushLog = useCallback((level: LogEntry["level"], message: string) => {
     const nextId = idCounterRef.current++;
     setLogs((prev) => [{ id: nextId, time: clockNow(), level, message }, ...prev].slice(0, 100));
-  };
+  }, []);
 
   const togglePanel = (key: keyof PanelVisibility) => {
     setPanels((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -368,10 +378,22 @@ export default function App() {
       .then((data) => {
         if (data?.name) {
           setProjectName(data.name);
-          pushLog("ok", `Project loaded: ${data.name} (${data.tag_count} tags in SQLite store)`);
+          pushLog("ok", `Project loaded: ${data.name} (${data.tag_count} tags in .maproj store)`);
         }
       })
       .catch(() => {});
+  }, [pushLog]);
+
+  /* Global Ctrl+S shortcut to save .maproj */
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        saveStudioRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   /* Close dropdown menus on outside click */
@@ -415,7 +437,7 @@ export default function App() {
     };
   }, [dragging, panels.statusbar]);
 
-  /* WebSocket Live Connection + Background Trend Recorder */
+  /* WebSocket Live Connection (Event-Driven Instant Push + 500ms Heartbeat) */
   useEffect(() => {
     if (!onlineEnabled) {
       setConnected(false);
@@ -432,7 +454,7 @@ export default function App() {
 
       ws.onopen = () => {
         setConnected(true);
-        pushLog("ok", "Online monitor established: ws://127.0.0.1:8000/ws/tags (500ms)");
+        pushLog("ok", "Online monitor established: ws://127.0.0.1:8000/ws/tags (Instant Sync)");
       };
 
       ws.onmessage = (event) => {
@@ -514,7 +536,153 @@ export default function App() {
       if (timer !== null) window.clearTimeout(timer);
       ws?.close();
     };
-  }, [onlineEnabled]);
+  }, [onlineEnabled, pushLog]);
+
+  /* ================================================================
+     .maproj Project Manager Handlers (New / Open / Save / Save As / Export / Import)
+     ================================================================ */
+  const fetchProjectList = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/projects`);
+      const data = await res.json();
+      if (Array.isArray(data?.projects)) {
+        setProjectList(data.projects);
+      }
+    } catch {
+      setProjectError(t.errNoCore);
+    }
+  };
+
+  const openProjectModal = async (mode: "new" | "open" | "saveas") => {
+    setOpenMenu(null);
+    setProjectError("");
+    if (mode === "open") {
+      await fetchProjectList();
+    }
+    setProjectModalMode(mode);
+  };
+
+  const handleSaveProject = async () => {
+    setOpenMenu(null);
+    await saveStudioRef.current?.();
+  };
+
+  const handleCreateProject = async (name: string, template: "coupled_laser" | "blank") => {
+    setProjectBusy(true);
+    setProjectError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/new`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, template }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setProjectError(json.detail ?? "Cannot create project.");
+        return;
+      }
+      setProjectName(json.project);
+      setTrendBuffer([]);
+      setProjectVersion((v) => v + 1);
+      setProjectModalMode(null);
+      pushLog("ok", `NEW PROJECT CREATED: ${json.project} (${template})`);
+    } catch {
+      setProjectError(t.errNoCore);
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const handleOpenProject = async (filename: string) => {
+    setProjectBusy(true);
+    setProjectError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/open`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setProjectError(json.detail ?? "Cannot open project.");
+        return;
+      }
+      setProjectName(json.project);
+      setTrendBuffer([]);
+      setProjectVersion((v) => v + 1);
+      setProjectModalMode(null);
+      pushLog("ok", `PROJECT OPENED: ${json.project} (${json.tag_count} tags)`);
+    } catch {
+      setProjectError(t.errNoCore);
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const handleSaveProjectAs = async (newName: string) => {
+    setProjectBusy(true);
+    setProjectError("");
+    try {
+      await saveStudioRef.current?.();
+      const res = await fetch(`${API_BASE}/api/projects/save-as`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newName }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setProjectError(json.detail ?? "Cannot save project copy.");
+        return;
+      }
+      setProjectName(json.project);
+      setProjectModalMode(null);
+      pushLog("ok", `PROJECT SAVED AS: ${json.project}`);
+    } catch {
+      setProjectError(t.errNoCore);
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const handleExportProject = async () => {
+    setOpenMenu(null);
+    await saveStudioRef.current?.();
+    const link = document.createElement("a");
+    link.href = `${API_BASE}/api/projects/export`;
+    link.download = projectName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    pushLog("ok", `PROJECT EXPORTED: ${projectName}`);
+  };
+
+  const handleImportFilePicked = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await fetch(
+        `${API_BASE}/api/projects/import?filename=${encodeURIComponent(file.name)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) {
+        pushLog("alm", `IMPORT FAILED: ${json.detail ?? res.statusText}`);
+        return;
+      }
+      setProjectName(json.project);
+      setTrendBuffer([]);
+      setProjectVersion((v) => v + 1);
+      pushLog("ok", `PROJECT IMPORTED: ${json.project} (${json.tag_count} tags)`);
+    } catch {
+      pushLog("alm", "IMPORT ERROR: Core Engine unreachable.");
+    }
+  };
 
   const writeTag = async (tagId: string, value: boolean | number | string) => {
     try {
@@ -695,6 +863,29 @@ export default function App() {
 
   return (
     <div className="ide-shell">
+      {/* Hidden File Input for Importing .maproj */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".maproj,.ma"
+        style={{ display: "none" }}
+        onChange={handleImportFilePicked}
+      />
+
+      {/* Project Manager Modal (New / Open / Save As) */}
+      <ProjectModal
+        mode={projectModalMode}
+        lang={lang}
+        currentProject={projectName}
+        projects={projectList}
+        busy={projectBusy}
+        error={projectError}
+        onClose={() => setProjectModalMode(null)}
+        onCreate={handleCreateProject}
+        onOpen={handleOpenProject}
+        onSaveAs={handleSaveProjectAs}
+      />
+
       {/* 1. Native Menu Bar + Center Mode Switcher + Language/Theme Controls */}
       <nav className="menubar" onClick={(e) => e.stopPropagation()}>
         <div className="menu-left">
@@ -703,7 +894,7 @@ export default function App() {
             <span>MA STUDIO</span>
           </div>
 
-          {/* FILE MENU */}
+          {/* FILE MENU (GX Works3 Style .maproj Project Operations) */}
           <div className="menu-group">
             <button
               className={`menu-trigger ${openMenu === "file" ? "open" : ""}`}
@@ -713,6 +904,36 @@ export default function App() {
             </button>
             {openMenu === "file" && (
               <div className="menu-dropdown">
+                <button className="menu-item" onClick={() => openProjectModal("new")}>
+                  <span>{t.newProject}</span>
+                </button>
+                <button className="menu-item" onClick={() => openProjectModal("open")}>
+                  <span>{t.openProject}</span>
+                </button>
+                <div className="menu-sep" />
+                <button className="menu-item" onClick={handleSaveProject}>
+                  <span>{t.saveProject}</span>
+                  <span className="mono" style={{ opacity: 0.65, fontSize: 10 }}>
+                    Ctrl+S
+                  </span>
+                </button>
+                <button className="menu-item" onClick={() => openProjectModal("saveas")}>
+                  <span>{t.saveProjectAs}</span>
+                </button>
+                <div className="menu-sep" />
+                <button className="menu-item" onClick={handleExportProject}>
+                  <span>{t.exportProject}</span>
+                </button>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    importInputRef.current?.click();
+                  }}
+                >
+                  <span>{t.importProject}</span>
+                </button>
+                <div className="menu-sep" />
                 <button
                   className="menu-item"
                   onClick={() => {
@@ -722,7 +943,6 @@ export default function App() {
                 >
                   <span>{t.newTag}</span>
                 </button>
-                <div className="menu-sep" />
                 <button className="menu-item" disabled>
                   <span>
                     {t.activeFile}: {projectName}
@@ -1354,16 +1574,18 @@ export default function App() {
             <Machine3DStudio
               apiBase={API_BASE}
               projectName={projectName}
+              projectVersion={projectVersion}
               theme={theme}
               lang={lang}
               visible={appMode === "studio3d"}
               tags={tags}
               onLog={pushLog}
               onSimRunningChange={setSimActiveInBg}
+              saveAllRef={saveStudioRef}
             />
           </div>
 
-          {/* MODE 3: TAG CONFIG (.ma SQLITE) */}
+          {/* MODE 3: TAG CONFIG (.maproj SQLITE) */}
           {appMode === "config" && (
             <>
               <div className="subbar">
@@ -1848,7 +2070,7 @@ export default function App() {
             <button className="sb-btn" onClick={() => togglePanel("console")}>
               {t.consoleBtn} ({logs.length})
             </button>
-            <span className="sb-item">{t.scan}: 500ms</span>
+            <span className="sb-item">{t.scan}: LIVE</span>
             <span className="sb-item">
               {t.lastSync}: {lastSync}
             </span>

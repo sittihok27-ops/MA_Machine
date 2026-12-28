@@ -44,12 +44,14 @@ export interface StudioTagRef {
 interface Machine3DStudioProps {
   apiBase: string;
   projectName: string;
+  projectVersion?: number;
   theme: "light" | "dark";
   lang?: "en" | "th";
   visible?: boolean;
   tags: StudioTagRef[];
   onLog: (level: "info" | "ok" | "cmd" | "alm", message: string) => void;
   onSimRunningChange?: (running: boolean) => void;
+  saveAllRef?: { current: (() => Promise<boolean>) | null };
 }
 
 type StudioMode = "edit" | "simulate";
@@ -130,17 +132,6 @@ function cloneScene(list: SceneObjectItem[]): SceneObjectItem[] {
     position: [item.position[0], item.position[1], item.position[2]],
     scale: [item.scale[0], item.scale[1], item.scale[2]],
   }));
-}
-
-function loadSavedRules(): LogicRule[] {
-  try {
-    const raw = localStorage.getItem("ma-logic-rules-v1");
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
 }
 
 function getDescendantIds(rootId: string, allObjects: SceneObjectItem[]): Set<string> {
@@ -319,12 +310,14 @@ function disposeWorkpiece(wp: ActiveWorkpiece, parent: THREE.Object3D): void {
 export default function Machine3DStudio({
   apiBase,
   projectName,
+  projectVersion = 0,
   theme,
   lang = "en",
   visible = true,
   tags,
   onLog,
   onSimRunningChange,
+  saveAllRef,
 }: Machine3DStudioProps) {
   const [history, setHistory] = useState<SceneHistory>({
     past: [],
@@ -345,7 +338,7 @@ export default function Machine3DStudio({
   const [dirty, setDirty] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
 
-  /* v0.9 Physics & Custom Workpiece Configuration */
+  /* Physics & Custom Workpiece Configuration (Saved inside .maproj) */
   const [strictPhysics, setStrictPhysics] = useState<boolean>(true);
   const [wpMaterial, setWpMaterial] = useState<WorkpieceMaterial>("aluminum");
   const [wpWidthMm, setWpWidthMm] = useState<number>(280);
@@ -353,7 +346,7 @@ export default function Machine3DStudio({
   const [wpDepthMm, setWpDepthMm] = useState<number>(280);
   const [endBehavior, setEndBehavior] = useState<EndOfBeltBehavior>("despawn");
 
-  /* Batch & Laser Job Configuration */
+  /* Batch & Laser Job Configuration (Saved inside .maproj) */
   const [targetQty, setTargetQty] = useState<number>(5);
   const [laserMode, setLaserMode] = useState<LaserMode>("stop_mark");
   const [gateByTag, setGateByTag] = useState<boolean>(false);
@@ -364,8 +357,8 @@ export default function Machine3DStudio({
   const [customRawPoints, setCustomRawPoints] = useState<PathPoint[]>([]);
   const [isDrawingPad, setIsDrawingPad] = useState<boolean>(false);
 
-  /* v1.0 Visual Logic Rules & Custom Script State */
-  const [rules, setRules] = useState<LogicRule[]>(loadSavedRules);
+  /* Visual Logic Rules & Custom Script State (Saved inside .maproj) */
+  const [rules, setRules] = useState<LogicRule[]>([]);
   const [scriptCode, setScriptCode] = useState<string>(SCRIPT_SNIPPETS[0].code);
   const [scriptLoopEnabled, setScriptLoopEnabled] = useState<boolean>(false);
   const [scriptError, setScriptError] = useState<string | null>(null);
@@ -403,15 +396,6 @@ export default function Machine3DStudio({
       ),
     [activePathMm, wpWidthMm, wpDepthMm]
   );
-
-  /* Persist rules in localStorage */
-  useEffect(() => {
-    try {
-      localStorage.setItem("ma-logic-rules-v1", JSON.stringify(rules));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [rules]);
 
   /* Notify App.tsx when 3D simulation is active (for background SIM indicator) */
   useEffect(() => {
@@ -475,12 +459,14 @@ export default function Machine3DStudio({
   const workpiecesRef = useRef<ActiveWorkpiece[]>([]);
   const wpIdCounterRef = useRef<number>(1);
 
-  /* Runtime Logic & Sensor Refs */
+  /* Runtime Logic, Sensor & Laser Feedback Refs */
   const sensorStateRef = useRef(new Map<string, boolean>());
+  const prevLaserFiringRef = useRef<boolean>(false);
   const prevRuleMatchRef = useRef(new Map<string, boolean>());
   const lastTagWriteRef = useRef(new Map<string, { val: string; ts: number }>());
   const compiledScriptRef = useRef<((api: LogicScriptApi) => void) | null>(null);
   const simTimeRef = useRef<number>(0);
+  const loadingProjectRef = useRef<boolean>(true);
 
   const isDraggingGizmoRef = useRef<boolean>(false);
   const lastGizmoEndRef = useRef<number>(0);
@@ -551,6 +537,30 @@ export default function Machine3DStudio({
     setScriptError(res.error);
   }, [scriptCode]);
 
+  /* Mark dirty when Logic / Script / Laser / Workpiece settings change */
+  useEffect(() => {
+    if (loadingProjectRef.current) return;
+    setDirty(true);
+  }, [
+    rules,
+    scriptCode,
+    scriptLoopEnabled,
+    strictPhysics,
+    wpMaterial,
+    wpWidthMm,
+    wpHeightMm,
+    wpDepthMm,
+    endBehavior,
+    targetQty,
+    laserMode,
+    gateByTag,
+    patternPreset,
+    patternSizeMm,
+    laserOffsetX,
+    laserOffsetY,
+    customRawPoints,
+  ]);
+
   /* Re-sync renderer dimensions cleanly when switching back to 3D Studio tab */
   useEffect(() => {
     if (!visible) return;
@@ -591,7 +601,7 @@ export default function Machine3DStudio({
     return `W ${w.toFixed(2)}m (${Math.round(w * 1000)}mm)  ×  H ${h.toFixed(2)}m  ×  D ${d.toFixed(2)}m`;
   };
 
-  /* Rate-limited Tag Writer for 3D Sensors, Visual Rules & Scripts */
+  /* Rate-limited Tag Writer for 3D Sensors, Laser Firing, Visual Rules & Scripts */
   const pushTagToCore = useCallback((tagId: string, value: boolean | number | string, force = false) => {
     if (!tagId) return;
     const key = String(value);
@@ -641,20 +651,155 @@ export default function Machine3DStudio({
   const addPartFromScriptRef = useRef(addPartFromScript);
   addPartFromScriptRef.current = addPartFromScript;
 
-  /* Load scene layout from .ma SQLite */
+  /* Load BOTH 3D Scene & Workspace (Logic/Script/Laser/Workpiece) from .maproj */
   useEffect(() => {
-    fetch(`${apiBase}/api/scene`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.objects)) {
-          setHistory({ past: [], present: data.objects, future: [] });
-          if (data.objects.length > 0) setSelectedId(data.objects[0].id);
+    let cancelled = false;
+    loadingProjectRef.current = true;
+    resetSimFlagRef.current = true;
+    setStudioMode("edit");
+    setSimPlaying(false);
+
+    Promise.all([
+      fetch(`${apiBase}/api/scene`).then((res) => (res.ok ? res.json() : null)),
+      fetch(`${apiBase}/api/workspace`).then((res) => (res.ok ? res.json() : null)),
+    ])
+      .then(([sceneData, wsData]) => {
+        if (cancelled) return;
+        if (Array.isArray(sceneData?.objects)) {
+          setHistory({ past: [], present: sceneData.objects, future: [] });
+          setSelectedId(sceneData.objects[0]?.id ?? null);
         }
+
+        const ws = wsData?.workspace;
+        if (ws) {
+          setRules(Array.isArray(ws.rules) ? ws.rules : []);
+          setScriptCode(
+            typeof ws.scriptCode === "string" && ws.scriptCode.trim().length > 0
+              ? ws.scriptCode
+              : SCRIPT_SNIPPETS[0].code
+          );
+          setScriptLoopEnabled(Boolean(ws.scriptLoopEnabled));
+
+          const sc = ws.simConfig ?? {};
+          setStrictPhysics(typeof sc.strictPhysics === "boolean" ? sc.strictPhysics : true);
+          setWpMaterial(
+            sc.wpMaterial === "cardboard" || sc.wpMaterial === "steel" ? sc.wpMaterial : "aluminum"
+          );
+          setWpWidthMm(typeof sc.wpWidthMm === "number" ? sc.wpWidthMm : 280);
+          setWpHeightMm(typeof sc.wpHeightMm === "number" ? sc.wpHeightMm : 180);
+          setWpDepthMm(typeof sc.wpDepthMm === "number" ? sc.wpDepthMm : 280);
+          setEndBehavior(sc.endBehavior === "hold" ? "hold" : "despawn");
+          setTargetQty(typeof sc.targetQty === "number" ? sc.targetQty : 5);
+          setLaserMode(sc.laserMode === "fly_track" ? "fly_track" : "stop_mark");
+          setGateByTag(Boolean(sc.gateByTag));
+          setPatternPreset(
+            ["square", "circle", "cross", "zigzag", "custom"].includes(sc.patternPreset)
+              ? sc.patternPreset
+              : "square"
+          );
+          setPatternSizeMm(typeof sc.patternSizeMm === "number" ? sc.patternSizeMm : 140);
+          setLaserOffsetX(typeof sc.laserOffsetX === "number" ? sc.laserOffsetX : 0);
+          setLaserOffsetY(typeof sc.laserOffsetY === "number" ? sc.laserOffsetY : 0);
+          setCustomRawPoints(Array.isArray(sc.customRawPoints) ? sc.customRawPoints : []);
+        }
+        setDirty(false);
+        window.setTimeout(() => {
+          loadingProjectRef.current = false;
+        }, 60);
       })
       .catch(() => {
-        onLogRef.current("alm", "Failed to load 3D scene from Core Engine.");
+        loadingProjectRef.current = false;
+        onLogRef.current("alm", "Failed to load .maproj workspace from Core Engine.");
       });
-  }, [apiBase]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, projectVersion]);
+
+  /* Save ALL (3D Scene + Logic Rules + Script + Laser + Workpiece) to .maproj */
+  const saveAllToProject = useCallback(async (): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const workspacePayload = {
+        rules,
+        scriptCode,
+        scriptLoopEnabled,
+        simConfig: {
+          strictPhysics,
+          wpMaterial,
+          wpWidthMm,
+          wpHeightMm,
+          wpDepthMm,
+          endBehavior,
+          targetQty,
+          laserMode,
+          gateByTag,
+          patternPreset,
+          patternSizeMm,
+          laserOffsetX,
+          laserOffsetY,
+          customRawPoints,
+        },
+      };
+
+      const [sceneRes, wsRes] = await Promise.all([
+        fetch(`${apiBase}/api/scene`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ objects }),
+        }),
+        fetch(`${apiBase}/api/workspace`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(workspacePayload),
+        }),
+      ]);
+
+      if (!sceneRes.ok || !wsRes.ok) throw new Error("Save failed");
+      setDirty(false);
+      onLogRef.current(
+        "ok",
+        `PROJECT SAVED: ${objects.length} 3D parts + ${rules.length} rules written to ${projectName}`
+      );
+      return true;
+    } catch {
+      onLogRef.current("alm", "SAVE ERROR: Cannot write project data to Core Engine.");
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    apiBase,
+    projectName,
+    objects,
+    rules,
+    scriptCode,
+    scriptLoopEnabled,
+    strictPhysics,
+    wpMaterial,
+    wpWidthMm,
+    wpHeightMm,
+    wpDepthMm,
+    endBehavior,
+    targetQty,
+    laserMode,
+    gateByTag,
+    patternPreset,
+    patternSizeMm,
+    laserOffsetX,
+    laserOffsetY,
+    customRawPoints,
+  ]);
+
+  useEffect(() => {
+    if (saveAllRef) {
+      saveAllRef.current = saveAllToProject;
+    }
+    return () => {
+      if (saveAllRef) saveAllRef.current = null;
+    };
+  }, [saveAllRef, saveAllToProject]);
 
   /* Initialize Three.js Viewport (Mounted once — runs live even when tab is hidden!) */
   useEffect(() => {
@@ -877,7 +1022,7 @@ export default function Machine3DStudio({
     });
     resizeObserver.observe(container);
 
-    const resetAllSensorsOff = () => {
+    const resetAllOutputsOff = () => {
       for (const item of objectsRef.current) {
         if (!SENSOR_TYPES.has(item.type)) continue;
         const grp = meshMapRef.current.get(item.id);
@@ -896,6 +1041,10 @@ export default function Machine3DStudio({
           sensorStateRef.current.set(item.id, false);
           if (item.bindTag) pushTagToCore(item.bindTag, false, true);
         }
+      }
+      if (prevLaserFiringRef.current) {
+        prevLaserFiringRef.current = false;
+        pushTagToCore("LASER.FIRING", false, true);
       }
     };
 
@@ -917,7 +1066,7 @@ export default function Machine3DStudio({
         }
       }
       workpiecesRef.current = [];
-      resetAllSensorsOff();
+      resetAllOutputsOff();
       prevRuleMatchRef.current.clear();
       simTimeRef.current = 0;
       restoreSavedTransforms();
@@ -975,7 +1124,7 @@ export default function Machine3DStudio({
 
       if (cfg.studioMode === "edit") {
         parkLaserHome();
-        if (workpiecesRef.current.length > 0) {
+        if (workpiecesRef.current.length > 0 || prevLaserFiringRef.current) {
           clearAllWorkpieces();
         }
         if (visibleRef.current) {
@@ -985,7 +1134,6 @@ export default function Machine3DStudio({
         return;
       }
 
-      /* Keep world matrices synced even when tab is hidden in background */
       if (!visibleRef.current) {
         scene.updateMatrixWorld();
       }
@@ -1010,7 +1158,7 @@ export default function Machine3DStudio({
         if (sourceId === "SIM.MARKED") return simCountersRef.current.marked;
         if (sourceId === "SIM.DONE") return simCountersRef.current.done;
         if (sourceId === "SIM.OOB") return simCountersRef.current.oobCount;
-        // Prefer instant local sensor cache if a 3D sensor is bound to this tag
+        if (sourceId === "LASER.FIRING") return prevLaserFiringRef.current;
         for (const sItem of objectsRef.current) {
           if (SENSOR_TYPES.has(sItem.type) && sItem.bindTag === sourceId) {
             return sensorStateRef.current.get(sItem.id) ?? Boolean(tagMap.get(sourceId));
@@ -1052,7 +1200,6 @@ export default function Machine3DStudio({
         }
       }
 
-      /* Run Custom JS Loop Script (if enabled) */
       if (cfg.simPlaying && scriptLoopRef.current && compiledScriptRef.current) {
         const scriptApi: LogicScriptApi = {
           time: simTimeRef.current,
@@ -1142,6 +1289,7 @@ export default function Machine3DStudio({
         ? "RUNNING"
         : "PAUSED";
       let laserFiredThisFrame = false;
+      let laserBeamLitThisFrame = false;
 
       if (convItem && convGrp) {
         const beltLen = Math.max(1.2, convItem.scale[0]);
@@ -1294,6 +1442,7 @@ export default function Machine3DStudio({
                   }
 
                   laserFiredThisFrame = true;
+                  if (sample.firing) laserBeamLitThisFrame = true;
 
                   const actualWorldHit = laserGrp.localToWorld(
                     new THREE.Vector3(clampedX, hitLocalY, clampedZ)
@@ -1431,8 +1580,14 @@ export default function Machine3DStudio({
         parkLaserHome();
       }
 
+      /* Push Live LASER.FIRING Feedback to Monitor Immediately */
+      if (laserBeamLitThisFrame !== prevLaserFiringRef.current) {
+        prevLaserFiringRef.current = laserBeamLitThisFrame;
+        pushTagToCore("LASER.FIRING", laserBeamLitThisFrame, true);
+      }
+
       /* ================================================================
-         STEP C: Bi-directional 3D Sensor Detection -> Push Tags to Core
+         STEP C: Bi-directional 3D Sensor Detection -> Instant Tag Push
          ================================================================ */
       const activeSensorLabels: string[] = [];
       for (const item of objectsRef.current) {
@@ -1489,7 +1644,7 @@ export default function Machine3DStudio({
       }
 
       /* ================================================================
-         STEP D: Animate Auxiliary Equipment (including Logic Overrides)
+         STEP D: Animate Auxiliary Equipment
          ================================================================ */
       const activeMotion =
         cfg.simPlaying &&
@@ -1742,7 +1897,7 @@ export default function Machine3DStudio({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [visible, studioMode, selectedId, handleUndo, handleRedo]);
 
-  /* Run Script Once (Procedural Build / One-shot Action) */
+  /* Run Script Once */
   const handleRunScriptOnce = () => {
     const compiled = compileUserScript(scriptCode);
     if (compiled.error || !compiled.fn) {
@@ -1959,24 +2114,6 @@ export default function Machine3DStudio({
     orbit.update();
   };
 
-  const saveSceneToProject = async () => {
-    setSaving(true);
-    try {
-      const res = await fetch(`${apiBase}/api/scene`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ objects }),
-      });
-      if (!res.ok) throw new Error("Save failed");
-      setDirty(false);
-      onLog("ok", `3D LAYOUT SAVED: ${objects.length} objects written to ${projectName}`);
-    } catch {
-      onLog("alm", "3D SAVE ERROR: Cannot save layout to Core Engine.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const resetDefaultScene = async () => {
     if (
       !window.confirm(
@@ -2136,10 +2273,10 @@ export default function Machine3DStudio({
           </button>
           <button
             className={`eng-btn sm ${dirty ? "primary" : ""}`}
-            onClick={saveSceneToProject}
+            onClick={saveAllToProject}
             disabled={saving}
           >
-            {saving ? "Saving..." : dirty ? "Save .ma *" : "Saved .ma"}
+            {saving ? "Saving..." : dirty ? "Save .maproj *" : "Saved .maproj"}
           </button>
         </div>
       </div>
@@ -2222,7 +2359,7 @@ export default function Machine3DStudio({
 
           <div className="viewport-hud mono">
             {studioMode === "edit"
-              ? `EDIT | CTRL+Z: UNDO | W: MOVE | E: ROTATE | R: STRETCH | DEL: REMOVE`
+              ? `EDIT | CTRL+S: SAVE | CTRL+Z: UNDO | W: MOVE | E: ROTATE | R: STRETCH | DEL: REMOVE`
               : `SIMULATE | STRICT PHYSICS: ${strictPhysics ? "ON" : "OFF"} | RULES: ${rules.filter((r) => r.enabled).length} | SCRIPT: ${scriptLoopEnabled ? "LOOP" : "OFF"}`}
           </div>
         </div>

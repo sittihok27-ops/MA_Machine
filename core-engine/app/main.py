@@ -15,11 +15,15 @@ from app.core.models import (
 )
 from app.core.tag_engine import TagEngine
 from app.drivers.simulator import SimulatorDriver
+from app.drivers.mitsubishi_mc import MitsubishiMCDriver
+from app.drivers.opcua_client import OpcUaDriver
 from app.storage.project_store import ProjectStore, open_native_file_dialog
 
 project_store = ProjectStore("projects/Line01_Sim.ma")
 tag_engine = TagEngine()
 simulator = SimulatorDriver(tag_engine)
+mc_driver = MitsubishiMCDriver(tag_engine)
+opcua_driver = OpcUaDriver(tag_engine)
 
 ws_notify_events: set[asyncio.Event] = set()
 
@@ -92,7 +96,19 @@ async def lifespan(app: FastAPI):
     project_store.load_or_seed_scene()
     project_store.load_workspace()
     await simulator.start(interval_sec=0.5)
+    mc_driver.on_change = notify_ws_clients
+    opcua_driver.on_change = notify_ws_clients
+    if hasattr(tag_engine, "register_write_handler"):
+        tag_engine.register_write_handler("mitsubishi_mc", mc_driver.handle_write)
+        tag_engine.register_write_handler("opcua", opcua_driver.handle_write)
+    else:
+        tag_engine._write_handlers["mitsubishi_mc"] = mc_driver.handle_write
+        tag_engine._write_handlers["opcua"] = opcua_driver.handle_write
+    await mc_driver.start()
+    await opcua_driver.start()
     yield
+    await opcua_driver.stop()
+    await mc_driver.stop()
     await simulator.stop()
 
 
@@ -120,6 +136,56 @@ async def health_check():
         "status": "ONLINE",
         "project": info["name"],
     }
+
+
+
+
+class MCConfigRequest(BaseModel):
+    host: str = "192.168.3.250"
+    port: int = 5000
+    enabled: bool = False
+    poll_ms: int = 200
+
+
+@app.get("/api/drivers/mc")
+async def get_mc_status():
+    return mc_driver.get_status()
+
+
+@app.post("/api/drivers/mc/config")
+async def set_mc_config(payload: MCConfigRequest):
+    status = await mc_driver.configure(
+        host=payload.host,
+        port=payload.port,
+        enabled=payload.enabled,
+        poll_ms=payload.poll_ms,
+    )
+    notify_ws_clients()
+    return status
+
+
+
+
+class OpcUaConfigRequest(BaseModel):
+    endpoint_url: str = "opc.tcp://127.0.0.1:49320"
+    enabled: bool = False
+    poll_ms: int = 250
+
+
+@app.get("/api/drivers/opcua")
+async def get_opcua_status():
+    return opcua_driver.get_status()
+
+
+@app.post("/api/drivers/opcua/config")
+async def set_opcua_config(payload: OpcUaConfigRequest):
+    status = await opcua_driver.configure(
+        endpoint_url=payload.endpoint_url,
+        enabled=payload.enabled,
+        poll_ms=payload.poll_ms,
+    )
+    notify_ws_clients()
+    return status
 
 
 @app.get("/api/project")

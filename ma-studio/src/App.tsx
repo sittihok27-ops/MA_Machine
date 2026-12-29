@@ -314,6 +314,25 @@ export default function App() {
   const [examplesBusy, setExamplesBusy] = useState<boolean>(false);
   const [examplesError, setExamplesError] = useState<string>("");
 
+  /* v2.3 Mitsubishi FX5U (MC Protocol SLMP 3E) Connection State */
+  const [mcModalOpen, setMcModalOpen] = useState<boolean>(false);
+  const [mcHost, setMcHost] = useState<string>("192.168.3.250");
+  const [mcPort, setMcPort] = useState<number>(5000);
+  const [mcPollMs, setMcPollMs] = useState<number>(200);
+  const [mcEnabled, setMcEnabled] = useState<boolean>(false);
+  const [mcConnected, setMcConnected] = useState<boolean>(false);
+  const [mcError, setMcError] = useState<string>("");
+  const [mcBusy, setMcBusy] = useState<boolean>(false);
+
+  /* v2.4 OPC UA Client Connection State */
+  const [opcModalOpen, setOpcModalOpen] = useState<boolean>(false);
+  const [opcUrl, setOpcUrl] = useState<string>("opc.tcp://127.0.0.1:49320");
+  const [opcPollMs, setOpcPollMs] = useState<number>(250);
+  const [opcEnabled, setOpcEnabled] = useState<boolean>(false);
+  const [opcConnected, setOpcConnected] = useState<boolean>(false);
+  const [opcError, setOpcError] = useState<string>("");
+  const [opcBusy, setOpcBusy] = useState<boolean>(false);
+
   const [onlineEnabled, setOnlineEnabled] = useState(true);
   const [connected, setConnected] = useState(false);
   const [tags, setTags] = useState<TagItem[]>([]);
@@ -732,6 +751,108 @@ export default function App() {
     };
   }, [onlineEnabled, pushLog]);
 
+  const openMcModal = async () => {
+    setOpenMenu(null);
+    setMcModalOpen(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/drivers/mc`);
+      const d = await res.json();
+      if (d) {
+        setMcHost(d.host || "192.168.3.250");
+        setMcPort(Number(d.port) || 5000);
+        setMcPollMs(Number(d.poll_ms) || 200);
+        setMcEnabled(Boolean(d.enabled));
+        setMcConnected(Boolean(d.connected));
+        setMcError(d.last_error || "");
+      }
+    } catch {
+      setMcError("Core Engine unreachable.");
+    }
+  };
+
+  const applyMcConfig = async (enableFlag: boolean) => {
+    setMcBusy(true);
+    setMcError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/drivers/mc/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          host: mcHost,
+          port: mcPort,
+          enabled: enableFlag,
+          poll_ms: mcPollMs,
+        }),
+      });
+      const d = await res.json();
+      setMcEnabled(Boolean(d.enabled));
+      setMcConnected(Boolean(d.connected));
+      setMcError(d.last_error || "");
+      pushLog(
+        d.connected ? "ok" : enableFlag ? "alm" : "info",
+        d.connected
+          ? `FX5U MC CONNECTED: ${d.host}:${d.port}`
+          : enableFlag
+          ? `FX5U MC FAILED: ${d.last_error || "No response"}`
+          : "FX5U MC Driver disconnected."
+      );
+    } catch {
+      setMcError("Core Engine unreachable.");
+    } finally {
+      setMcBusy(false);
+    }
+  };
+
+  const openOpcModal = async () => {
+    setOpenMenu(null);
+    setOpcModalOpen(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/drivers/opcua`);
+      const d = await res.json();
+      if (d) {
+        setOpcUrl(d.endpoint_url || "opc.tcp://127.0.0.1:49320");
+        setOpcPollMs(Number(d.poll_ms) || 250);
+        setOpcEnabled(Boolean(d.enabled));
+        setOpcConnected(Boolean(d.connected));
+        setOpcError(d.last_error || "");
+      }
+    } catch {
+      setOpcError("Core Engine unreachable.");
+    }
+  };
+
+  const applyOpcConfig = async (enableFlag: boolean) => {
+    setOpcBusy(true);
+    setOpcError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/drivers/opcua/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint_url: opcUrl,
+          enabled: enableFlag,
+          poll_ms: opcPollMs,
+        }),
+      });
+      const d = await res.json();
+      setOpcEnabled(Boolean(d.enabled));
+      setOpcConnected(Boolean(d.connected));
+      setOpcError(d.last_error || "");
+      pushLog(
+        d.connected ? "ok" : enableFlag ? "alm" : "info",
+        d.connected
+          ? `OPC UA CONNECTED: ${d.endpoint_url}`
+          : enableFlag
+          ? `OPC UA FAILED: ${d.last_error || "No response"}`
+          : "OPC UA Client disconnected."
+      );
+    } catch {
+      setOpcError("Core Engine unreachable.");
+    } finally {
+      setOpcBusy(false);
+    }
+  };
+
   const writeTag = async (tagId: string, value: boolean | number | string) => {
     try {
       const res = await fetch(`${API_BASE}/api/tags/${encodeURIComponent(tagId)}/write`, {
@@ -948,6 +1069,181 @@ export default function App() {
         onBrowseDisk={handleOpenDialog}
       />
 
+      {/* v2.3 Mitsubishi FX5U MC Protocol (SLMP 3E) Modal */}
+      {mcModalOpen && (
+        <div className="proj-modal-backdrop" onClick={() => setMcModalOpen(false)}>
+          <div className="proj-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="proj-modal-head">
+              <span>
+                {lang === "th"
+                  ? "เชื่อมต่อ PLC Mitsubishi FX5U (MC Protocol 3E)"
+                  : "Mitsubishi FX5U PLC (SLMP / MC Protocol 3E)"}
+              </span>
+              <button className="pane-close-btn" onClick={() => setMcModalOpen(false)}>
+                ×
+              </button>
+            </div>
+            <div className="proj-modal-body">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                  {lang === "th" ? "สถานะการเชื่อมต่อ" : "Connection Status"}
+                </span>
+                <span className={`state-chip mono ${mcConnected ? "state-on" : "state-off"}`}>
+                  <span className="led" />
+                  {mcConnected ? "PLC ONLINE" : mcEnabled ? "RETRYING..." : "DISCONNECTED"}
+                </span>
+              </div>
+
+              <div className="bhv-grid-2">
+                <div className="form-field">
+                  <label>PLC IP Address</label>
+                  <input
+                    className="eng-input mono"
+                    value={mcHost}
+                    onChange={(e) => setMcHost(e.target.value)}
+                    placeholder="192.168.3.250"
+                  />
+                </div>
+                <div className="form-field">
+                  <label>SLMP Port (TCP)</label>
+                  <input
+                    className="eng-input mono"
+                    type="number"
+                    value={mcPort}
+                    onChange={(e) => setMcPort(Number(e.target.value) || 5000)}
+                  />
+                </div>
+              </div>
+
+              <div className="form-field">
+                <label>{lang === "th" ? "รอบสแกน (ms)" : "Scan Interval (ms)"}</label>
+                <input
+                  className="eng-input mono"
+                  type="number"
+                  min={50}
+                  max={5000}
+                  step={50}
+                  value={mcPollMs}
+                  onChange={(e) => setMcPollMs(Number(e.target.value) || 200)}
+                />
+              </div>
+
+              <div style={{ fontSize: 10.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
+                {lang === "th"
+                  ? "* ตั้งค่า Tag ในหน้า 'ตั้งค่า Tag' ให้ Driver = mitsubishi_mc และ Address เช่น X0, Y0, M0, D100 (ใน GX Works3 เปิด SLMP Binary Mode พอร์ต 5000)"
+                  : "* Set Tag Driver = mitsubishi_mc with FX5U addresses (X0, Y0, M0, D100). Enable SLMP Binary on TCP port 5000 in GX Works3."}
+              </div>
+
+              {mcError && <div className="form-error mono">{mcError}</div>}
+
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="eng-btn sm run-active"
+                    disabled={mcBusy}
+                    onClick={() => applyMcConfig(true)}
+                  >
+                    {mcBusy ? "..." : lang === "th" ? "เชื่อมต่อ PLC" : "Connect PLC"}
+                  </button>
+                  <button
+                    className="eng-btn sm stop-active"
+                    disabled={mcBusy || !mcEnabled}
+                    onClick={() => applyMcConfig(false)}
+                  >
+                    {lang === "th" ? "ตัดการเชื่อมต่อ" : "Disconnect"}
+                  </button>
+                </div>
+                <button className="eng-btn sm" onClick={() => setMcModalOpen(false)}>
+                  {lang === "th" ? "ปิด" : "Close"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* v2.4 OPC UA Client Modal */}
+      {opcModalOpen && (
+        <div className="proj-modal-backdrop" onClick={() => setOpcModalOpen(false)}>
+          <div className="proj-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="proj-modal-head">
+              <span>
+                {lang === "th"
+                  ? "เชื่อมต่อ OPC UA Server (DeviceXPlorer / PLC ทุกยี่ห้อ)"
+                  : "OPC UA Client (DeviceXPlorer / Universal PLC)"}
+              </span>
+              <button className="pane-close-btn" onClick={() => setOpcModalOpen(false)}>
+                ×
+              </button>
+            </div>
+            <div className="proj-modal-body">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                  {lang === "th" ? "สถานะการเชื่อมต่อ" : "Connection Status"}
+                </span>
+                <span className={`state-chip mono ${opcConnected ? "state-on" : "state-off"}`}>
+                  <span className="led" />
+                  {opcConnected ? "OPC UA ONLINE" : opcEnabled ? "RETRYING..." : "DISCONNECTED"}
+                </span>
+              </div>
+
+              <div className="form-field">
+                <label>OPC UA Endpoint URL</label>
+                <input
+                  className="eng-input mono"
+                  value={opcUrl}
+                  onChange={(e) => setOpcUrl(e.target.value)}
+                  placeholder="opc.tcp://127.0.0.1:49320"
+                />
+              </div>
+
+              <div className="form-field">
+                <label>{lang === "th" ? "รอบสแกน (ms)" : "Scan Interval (ms)"}</label>
+                <input
+                  className="eng-input mono"
+                  type="number"
+                  min={100}
+                  max={5000}
+                  step={50}
+                  value={opcPollMs}
+                  onChange={(e) => setOpcPollMs(Number(e.target.value) || 250)}
+                />
+              </div>
+
+              <div style={{ fontSize: 10.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
+                {lang === "th"
+                  ? "* ในหน้า 'ตั้งค่า Tag' เลือก Driver = opcua แล้วใส่ Node ID ในช่อง Address (เช่น ns=2;s=DEV1.X0 จาก DeviceXPlorer OPC Server 7)"
+                  : "* Set Tag Driver = opcua and put the OPC UA Node ID in Address (e.g. ns=2;s=DEV1.X0)."}
+              </div>
+
+              {opcError && <div className="form-error mono">{opcError}</div>}
+
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="eng-btn sm run-active"
+                    disabled={opcBusy}
+                    onClick={() => applyOpcConfig(true)}
+                  >
+                    {opcBusy ? "..." : lang === "th" ? "เชื่อมต่อ OPC UA" : "Connect OPC UA"}
+                  </button>
+                  <button
+                    className="eng-btn sm stop-active"
+                    disabled={opcBusy || !opcEnabled}
+                    onClick={() => applyOpcConfig(false)}
+                  >
+                    {lang === "th" ? "ตัดการเชื่อมต่อ" : "Disconnect"}
+                  </button>
+                </div>
+                <button className="eng-btn sm" onClick={() => setOpcModalOpen(false)}>
+                  {lang === "th" ? "ปิด" : "Close"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 1. Native Menu Bar */}
       <nav className="menubar" onClick={(e) => e.stopPropagation()}>
         <div className="menu-left">
@@ -1132,6 +1428,17 @@ export default function App() {
                   }}
                 >
                   <span>{onlineEnabled ? t.disconnectCore : t.connectCore}</span>
+                </button>
+                <div className="menu-sep" />
+                <button className="menu-item" onClick={openMcModal}>
+                  <span>
+                    {lang === "th" ? "เชื่อมต่อ FX5U (MC Protocol)..." : "Mitsubishi FX5U (MC Protocol)..."}
+                  </span>
+                </button>
+                <button className="menu-item" onClick={openOpcModal}>
+                  <span>
+                    {lang === "th" ? "เชื่อมต่อ OPC UA Server..." : "OPC UA Client (Universal)..."}
+                  </span>
                 </button>
                 {hasSysRun && (
                   <>
@@ -1398,13 +1705,17 @@ export default function App() {
                         {connected ? "RUN" : "OFF"}
                       </span>
                     </div>
-                    <div className="tree-node disabled">
+                    <div className="tree-node" onClick={openMcModal}>
                       <span>Mitsubishi MC</span>
-                      <span className="tree-meta">Idle</span>
+                      <span className={`tree-meta mono ${mcConnected ? "run" : ""}`}>
+                        {mcConnected ? "RUN" : "CFG"}
+                      </span>
                     </div>
-                    <div className="tree-node disabled">
+                    <div className="tree-node" onClick={openOpcModal}>
                       <span>OPC UA Client</span>
-                      <span className="tree-meta">Idle</span>
+                      <span className={`tree-meta mono ${opcConnected ? "run" : ""}`}>
+                        {opcConnected ? "RUN" : "CFG"}
+                      </span>
                     </div>
                     <div className="tree-node disabled">
                       <span>AI Vision Cam</span>

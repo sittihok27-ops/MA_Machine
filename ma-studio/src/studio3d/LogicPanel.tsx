@@ -1,23 +1,20 @@
 import { useState } from "react";
 import {
-  RULE_PRESETS,
   SCRIPT_SNIPPETS,
-  VIRTUAL_SOURCES,
+  type CompareOp,
   type LogicRule,
   type RuleActionType,
-  type RuleOperator,
+  type TimerMode,
 } from "./logic";
 
-export interface LogicTagOption {
+interface TagOption {
   id: string;
-  name: string;
   data_type: string;
-  writable?: boolean;
 }
 
 interface LogicPanelProps {
-  lang: "en" | "th";
-  tags: LogicTagOption[];
+  lang?: "en" | "th";
+  tags: TagOption[];
   rules: LogicRule[];
   firedRuleIds: string[];
   onChangeRules: (next: LogicRule[]) => void;
@@ -29,18 +26,8 @@ interface LogicPanelProps {
   onRunScriptOnce: () => void;
 }
 
-const ACTION_OPTIONS: { id: RuleActionType; en: string; th: string }[] = [
-  { id: "set_tag", en: "Write Tag Value", th: "เขียนค่าลง Tag (ส่งเข้า Monitor)" },
-  { id: "pusher_push", en: "Extend Pusher", th: "สั่งกระบอกลมดีดออก" },
-  { id: "stopper_block", en: "Raise Belt Stopper", th: "ยกสต็อปเปอร์กั้นกล่อง" },
-  { id: "belt_halt", en: "Halt Conveyor Belt", th: "สั่งหยุดสายพานชั่วคราว" },
-  { id: "laser_arm", en: "Arm / Enable Laser", th: "อนุญาตหัวเลเซอร์ยิง" },
-  { id: "sim_pause", en: "Pause Simulation", th: "สั่งหยุดการจำลอง (Pause)" },
-  { id: "sim_spawn", en: "Spawn +1 Workpiece", th: "ปล่อยชิ้นงานเพิ่ม +1 ชิ้น" },
-];
-
 export default function LogicPanel({
-  lang,
+  lang = "en",
   tags,
   rules,
   firedRuleIds,
@@ -52,29 +39,50 @@ export default function LogicPanel({
   scriptError,
   onRunScriptOnce,
 }: LogicPanelProps) {
-  const [subMode, setSubMode] = useState<"rules" | "script">("rules");
+  const [subTab, setSubTab] = useState<"rules" | "script">("rules");
+  const isTh = lang === "th";
 
-  const firedSet = new Set(firedRuleIds);
+  const timerNames = rules
+    .map((r) => (r.timerName || "").trim())
+    .filter((n) => n.length > 0);
 
-  const addBlankRule = () => {
+  const addRule = () => {
+    const firstTag = tags[0]?.id ?? "X0";
     const next: LogicRule = {
       id: `rule-${Date.now().toString(36).slice(-4)}`,
-      name: lang === "th" ? `คำสั่งที่ ${rules.length + 1}` : `Rule ${rules.length + 1}`,
+      name: `Rule ${rules.length + 1}`,
       enabled: true,
-      whenSource: "SENS.PHOTO_1",
+      whenSource: firstTag,
       whenOp: "==",
       whenValue: "1",
-      doAction: "pusher_push",
-      doTagId: "LASER.ENABLE",
+      timerType: "NONE",
+      timerName: `T${rules.length}`,
+      delaySec: 3.0,
+      doAction: "set_tag",
+      doTagId: tags[1]?.id ?? firstTag,
       doTagValue: "1",
+      autoResetTag: true,
     };
     onChangeRules([...rules, next]);
   };
 
-  const addPreset = (presetRule: Omit<LogicRule, "id">) => {
+  const addPlcTimerPreset = () => {
+    const hasX0 = tags.some((t) => t.id === "X0");
+    const hasM0 = tags.some((t) => t.id === "M0");
     const next: LogicRule = {
-      ...presetRule,
-      id: `rule-${Date.now().toString(36).slice(-4)}`,
+      id: `plc-ton-${Date.now().toString(36).slice(-4)}`,
+      name: "X0 -> T0 (3s) -> M0",
+      enabled: true,
+      whenSource: hasX0 ? "X0" : tags[0]?.id ?? "X0",
+      whenOp: "==",
+      whenValue: "1",
+      timerType: "TON",
+      timerName: "T0",
+      delaySec: 3.0,
+      doAction: "set_tag",
+      doTagId: hasM0 ? "M0" : tags[1]?.id ?? tags[0]?.id ?? "M0",
+      doTagValue: "1",
+      autoResetTag: true,
     };
     onChangeRules([...rules, next]);
   };
@@ -87,227 +95,269 @@ export default function LogicPanel({
     onChangeRules(rules.filter((r) => r.id !== id));
   };
 
-  const getSourceType = (sourceId: string): string => {
-    const foundTag = tags.find((t) => t.id === sourceId);
-    if (foundTag) return foundTag.data_type;
-    const foundVirt = VIRTUAL_SOURCES.find((v) => v.id === sourceId);
-    return foundVirt ? foundVirt.data_type : "FLOAT";
-  };
-
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {/* Toggle between Visual Block Rules & Code Script */}
       <div className="btn-pair">
         <button
-          className={`eng-btn sm ${subMode === "rules" ? "primary" : ""}`}
-          onClick={() => setSubMode("rules")}
+          className={`eng-btn sm ${subTab === "rules" ? "primary" : ""}`}
+          onClick={() => setSubTab("rules")}
         >
-          {lang === "th" ? `บล็อกคำสั่ง (${rules.length})` : `Visual Rules (${rules.length})`}
+          {isTh ? `วงจรลอจิก & Timer (${rules.length})` : `PLC Rules & Timers (${rules.length})`}
         </button>
         <button
-          className={`eng-btn sm ${subMode === "script" ? "primary" : ""}`}
-          onClick={() => setSubMode("script")}
+          className={`eng-btn sm ${subTab === "script" ? "primary" : ""}`}
+          onClick={() => setSubTab("script")}
         >
-          {lang === "th" ? "เขียนโค้ด (JS)" : "Code Script"}
+          {isTh ? "โค้ด JS Script" : "JS Script"}
         </button>
       </div>
 
-      {subMode === "rules" ? (
+      {subTab === "rules" ? (
         <>
-          {/* Quick 1-click Presets */}
-          <div className="coupling-box">
-            <div className="coupling-head">
-              <span>{lang === "th" ? "สูตรคำสั่งสำเร็จรูป (กดเพิ่มเลย)" : "Quick Rule Templates"}</span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-              {RULE_PRESETS.map((p, idx) => (
-                <button
-                  key={idx}
-                  className="eng-btn sm"
-                  style={{ justifyContent: "flex-start", fontSize: 10 }}
-                  onClick={() => addPreset(p.rule)}
-                >
-                  + {lang === "th" ? p.labelTh : p.label}
-                </button>
-              ))}
-            </div>
+          <div className="btn-pair">
+            <button className="eng-btn sm primary" onClick={addRule}>
+              + {isTh ? "เพิ่มบรรทัดคำสั่ง" : "Add Rule"}
+            </button>
+            <button
+              className="eng-btn sm"
+              onClick={addPlcTimerPreset}
+              title="Add X0 -> TON T0 (3s) -> M0"
+            >
+              + X0 → T0(3s) → M0
+            </button>
           </div>
 
-          <button className="eng-btn sm primary" onClick={addBlankRule}>
-            + {lang === "th" ? "สร้างคำสั่งเองใหม่" : "Add Custom Rule"}
-          </button>
-
           {rules.length === 0 ? (
-            <div style={{ fontSize: 11, color: "var(--text-muted)", textAlign: "center", padding: "10px 4px" }}>
-              {lang === "th"
-                ? "ยังไม่มีคำสั่ง — กดเลือกสูตรสำเร็จรูปด้านบน หรือสร้างเงื่อนไข WHEN → DO เองได้เลย"
-                : "No rules yet. Pick a template above or add a WHEN → DO rule."}
+            <div className="bhv-empty">
+              {isTh
+                ? "ยังไม่มีวงจรลอจิก — กดปุ่ม '+ X0 → T0(3s) → M0' เพื่อสร้างวงจรหน่วงเวลา PLC ได้ทันที"
+                : "No logic rules yet. Click '+ X0 → T0(3s) → M0' to add a PLC Timer rung."}
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {rules.map((rule) => {
-                const srcType = getSourceType(rule.whenSource);
-                const isBoolSrc = srcType === "BOOL";
-                const isFired = firedSet.has(rule.id);
-                const targetTag = tags.find((t) => t.id === rule.doTagId);
-                const isBoolTarget = targetTag?.data_type === "BOOL";
-
+                const isFired = firedRuleIds.includes(rule.id);
+                const tMode: TimerMode = rule.timerType ?? "NONE";
                 return (
                   <div
                     key={rule.id}
-                    className={`rule-card ${isFired ? "fired" : ""} ${!rule.enabled ? "disabled" : ""}`}
+                    className="bhv-card"
+                    style={{
+                      borderLeftColor: isFired
+                        ? "#22c55e"
+                        : tMode !== "NONE"
+                        ? "#f59e0b"
+                        : "var(--accent)",
+                      opacity: rule.enabled ? 1 : 0.5,
+                    }}
                   >
-                    <div className="rule-card-head">
-                      <label className="form-checkbox-row" style={{ flex: 1, minWidth: 0 }}>
+                    <div className="bhv-head">
+                      <div className="bhv-head-left" style={{ flex: 1 }}>
                         <input
                           type="checkbox"
                           checked={rule.enabled}
                           onChange={(e) => updateRule(rule.id, { enabled: e.target.checked })}
                         />
                         <input
-                          className="rule-name-input"
+                          className="eng-input"
+                          style={{ height: 20, fontSize: 10.5, fontWeight: 700 }}
                           value={rule.name}
                           onChange={(e) => updateRule(rule.id, { name: e.target.value })}
                         />
-                      </label>
-                      {isFired && <span className="rule-live-dot mono">ON</span>}
-                      <button
-                        className="pane-close-btn"
-                        onClick={() => removeRule(rule.id)}
-                        title="Delete Rule"
-                      >
-                        ×
-                      </button>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        {isFired && (
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 9,
+                              fontWeight: 800,
+                              color: "#22c55e",
+                            }}
+                          >
+                            ON
+                          </span>
+                        )}
+                        <button
+                          className="bhv-mini-act danger"
+                          onClick={() => removeRule(rule.id)}
+                          title="Delete Rule"
+                        >
+                          ×
+                        </button>
+                      </div>
                     </div>
 
-                    {/* WHEN ROW */}
-                    <div className="rule-row">
-                      <span className="rule-badge when mono">WHEN</span>
-                      <select
-                        className="eng-select mono"
-                        style={{ height: 22, fontSize: 10 }}
-                        value={rule.whenSource}
-                        onChange={(e) => {
-                          const nextType = getSourceType(e.target.value);
-                          updateRule(rule.id, {
-                            whenSource: e.target.value,
-                            whenOp: nextType === "BOOL" ? "==" : ">=",
-                            whenValue: nextType === "BOOL" ? "1" : "1",
-                          });
-                        }}
-                      >
-                        <optgroup label="Live Tags & 3D Sensors">
+                    <div className="bhv-body">
+                      {/* WHEN CONDITION */}
+                      <div className="bhv-row">
+                        <span className="mono" style={{ fontWeight: 700, color: "#60a5fa" }}>
+                          WHEN
+                        </span>
+                        <select
+                          className="eng-select mono"
+                          value={rule.whenSource}
+                          onChange={(e) => updateRule(rule.id, { whenSource: e.target.value })}
+                        >
+                          <option value="">-- Select Source --</option>
                           {tags.map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.id} ({t.data_type})
                             </option>
                           ))}
-                        </optgroup>
-                        <optgroup label="3D Simulation Counters">
-                          {VIRTUAL_SOURCES.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.label}
+                          {timerNames.map((tn) => (
+                            <option key={`tmr-${tn}`} value={tn}>
+                              TIMER: {tn} (DONE)
                             </option>
                           ))}
-                        </optgroup>
-                      </select>
-                    </div>
+                          <option value="SIM.SPAWNED">SIM.SPAWNED</option>
+                          <option value="SIM.MARKED">SIM.MARKED</option>
+                          <option value="SIM.DONE">SIM.DONE</option>
+                        </select>
+                      </div>
 
-                    <div className="rule-cond-pair">
-                      <select
-                        className="eng-select mono"
-                        style={{ height: 22, fontSize: 10 }}
-                        value={rule.whenOp}
-                        onChange={(e) =>
-                          updateRule(rule.id, { whenOp: e.target.value as RuleOperator })
-                        }
-                      >
-                        <option value="==">==</option>
-                        <option value="!=">!=</option>
-                        {!isBoolSrc && (
-                          <>
-                            <option value=">=">&gt;=</option>
-                            <option value="<=">&lt;=</option>
-                            <option value=">">&gt;</option>
-                          </>
-                        )}
-                      </select>
-
-                      {isBoolSrc ? (
+                      <div className="bhv-grid-2">
                         <select
                           className="eng-select mono"
-                          style={{ height: 22, fontSize: 10 }}
-                          value={rule.whenValue}
-                          onChange={(e) => updateRule(rule.id, { whenValue: e.target.value })}
+                          value={rule.whenOp}
+                          onChange={(e) =>
+                            updateRule(rule.id, { whenOp: e.target.value as CompareOp })
+                          }
                         >
-                          <option value="1">ON (1)</option>
-                          <option value="0">OFF (0)</option>
+                          <option value="==">==</option>
+                          <option value="!=">!=</option>
+                          <option value=">">&gt;</option>
+                          <option value=">=">&gt;=</option>
+                          <option value="<">&lt;</option>
+                          <option value="<=">&lt;=</option>
                         </select>
-                      ) : (
                         <input
                           className="eng-input mono"
-                          style={{ height: 22, fontSize: 10 }}
-                          type="number"
+                          placeholder="1 / 0 / 75"
                           value={rule.whenValue}
                           onChange={(e) => updateRule(rule.id, { whenValue: e.target.value })}
                         />
-                      )}
-                    </div>
+                      </div>
 
-                    {/* DO ROW */}
-                    <div className="rule-row">
-                      <span className="rule-badge do mono">DO</span>
-                      <select
-                        className="eng-select"
-                        style={{ height: 22, fontSize: 10 }}
-                        value={rule.doAction}
-                        onChange={(e) =>
-                          updateRule(rule.id, { doAction: e.target.value as RuleActionType })
-                        }
-                      >
-                        {ACTION_OPTIONS.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {lang === "th" ? a.th : a.en}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {rule.doAction === "set_tag" && (
-                      <div className="rule-cond-pair">
+                      {/* PLC TIMER BLOCK (TON / TOF) */}
+                      <div className="bhv-divider" />
+                      <div className="bhv-row">
+                        <span className="mono" style={{ fontWeight: 700, color: "#f59e0b" }}>
+                          TIMER
+                        </span>
                         <select
                           className="eng-select mono"
-                          style={{ height: 22, fontSize: 10 }}
-                          value={rule.doTagId}
-                          onChange={(e) => updateRule(rule.id, { doTagId: e.target.value })}
+                          value={tMode}
+                          onChange={(e) =>
+                            updateRule(rule.id, { timerType: e.target.value as TimerMode })
+                          }
                         >
-                          {tags.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.id}
-                            </option>
-                          ))}
+                          <option value="NONE">
+                            {isTh ? "ไม่หน่วงเวลา (ทันที)" : "None (Instant)"}
+                          </option>
+                          <option value="TON">
+                            {isTh ? "TON (หน่วงเวลาเปิด)" : "TON (On-Delay)"}
+                          </option>
+                          <option value="TOF">
+                            {isTh ? "TOF (หน่วงเวลาปิด)" : "TOF (Off-Delay)"}
+                          </option>
                         </select>
-
-                        {isBoolTarget ? (
-                          <select
-                            className="eng-select mono"
-                            style={{ height: 22, fontSize: 10 }}
-                            value={rule.doTagValue}
-                            onChange={(e) => updateRule(rule.id, { doTagValue: e.target.value })}
-                          >
-                            <option value="1">ON (1)</option>
-                            <option value="0">OFF (0)</option>
-                          </select>
-                        ) : (
-                          <input
-                            className="eng-input mono"
-                            style={{ height: 22, fontSize: 10 }}
-                            value={rule.doTagValue}
-                            onChange={(e) => updateRule(rule.id, { doTagValue: e.target.value })}
-                          />
-                        )}
                       </div>
-                    )}
+
+                      {tMode !== "NONE" && (
+                        <div className="bhv-grid-2">
+                          <div className="form-field">
+                            <label>{isTh ? "ชื่อ Timer" : "Timer ID"}</label>
+                            <input
+                              className="eng-input mono"
+                              placeholder="T0"
+                              value={rule.timerName ?? "T0"}
+                              onChange={(e) =>
+                                updateRule(rule.id, { timerName: e.target.value.toUpperCase() })
+                              }
+                            />
+                          </div>
+                          <div className="form-field">
+                            <label>{isTh ? "เวลา (วินาที)" : "Delay (sec)"}</label>
+                            <input
+                              className="eng-input mono"
+                              type="number"
+                              step={0.5}
+                              min={0.1}
+                              max={300}
+                              value={rule.delaySec ?? 3}
+                              onChange={(e) =>
+                                updateRule(rule.id, {
+                                  delaySec: Math.max(0.1, Number(e.target.value) || 0.1),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* DO ACTION */}
+                      <div className="bhv-divider" />
+                      <div className="bhv-row">
+                        <span className="mono" style={{ fontWeight: 700, color: "#4ade80" }}>
+                          DO
+                        </span>
+                        <select
+                          className="eng-select"
+                          value={rule.doAction}
+                          onChange={(e) =>
+                            updateRule(rule.id, { doAction: e.target.value as RuleActionType })
+                          }
+                        >
+                          <option value="set_tag">{isTh ? "เขียนค่าลง Tag (Set Tag)" : "Write Value to Tag"}</option>
+                          <option value="belt_halt">{isTh ? "สั่งหยุดสายพาน" : "Halt Belt"}</option>
+                          <option value="pusher_push">{isTh ? "ยืดกระบอกลม (Pusher)" : "Extend Pusher"}</option>
+                          <option value="stopper_block">{isTh ? "ยกสต็อปเปอร์กั้น" : "Raise Stopper"}</option>
+                          <option value="laser_arm">{isTh ? "เปิดยิงเลเซอร์" : "Arm Laser"}</option>
+                          <option value="sim_spawn">{isTh ? "ปล่อยชิ้นงาน +1" : "Spawn Part +1"}</option>
+                          <option value="sim_pause">{isTh ? "หยุดจำลองชั่วคราว" : "Pause Simulation"}</option>
+                        </select>
+                      </div>
+
+                      {rule.doAction === "set_tag" && (
+                        <>
+                          <div className="bhv-grid-2">
+                            <select
+                              className="eng-select mono"
+                              value={rule.doTagId}
+                              onChange={(e) => updateRule(rule.id, { doTagId: e.target.value })}
+                            >
+                              <option value="">-- Target Tag --</option>
+                              {tags.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.id}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              className="eng-input mono"
+                              placeholder="1 / 0"
+                              value={rule.doTagValue}
+                              onChange={(e) => updateRule(rule.id, { doTagValue: e.target.value })}
+                            />
+                          </div>
+                          <label className="form-checkbox-row" style={{ fontSize: 10 }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(rule.autoResetTag)}
+                              onChange={(e) =>
+                                updateRule(rule.id, { autoResetTag: e.target.checked })
+                              }
+                            />
+                            <span>
+                              {isTh
+                                ? "ตัดเป็น OFF (0) อัตโนมัติเมื่อเงื่อนไข/Timer ดับ"
+                                : "Auto reset Tag to 0 when condition/timer drops"}
+                            </span>
+                          </label>
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -315,63 +365,44 @@ export default function LogicPanel({
           )}
         </>
       ) : (
-        /* CUSTOM JS SCRIPT MODE */
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <div className="coupling-box">
-            <div className="coupling-head">
-              <span>{lang === "th" ? "ตัวอย่างโค้ด (กดโหลดใส่ช่อง)" : "Example Scripts"}</span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-              {SCRIPT_SNIPPETS.map((s) => (
-                <button
-                  key={s.id}
-                  className="eng-btn sm"
-                  style={{ justifyContent: "space-between", fontSize: 10 }}
-                  onClick={() => {
-                    onChangeScriptCode(s.code);
-                    onToggleScriptLoop(s.mode === "loop");
-                  }}
-                >
-                  <span>{lang === "th" ? s.labelTh : s.label}</span>
-                  <span className="mono" style={{ opacity: 0.7 }}>
-                    {s.mode.toUpperCase()}
-                  </span>
-                </button>
-              ))}
-            </div>
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+            {SCRIPT_SNIPPETS.map((sn) => (
+              <button
+                key={sn.id}
+                className="eng-btn sm"
+                onClick={() => onChangeScriptCode(sn.code)}
+              >
+                {sn.label}
+              </button>
+            ))}
           </div>
 
           <textarea
-            className="script-editor mono"
-            spellCheck={false}
+            className="eng-input mono"
+            style={{ minHeight: 160, fontSize: 10.5, padding: 6, resize: "vertical" }}
             value={scriptCode}
             onChange={(e) => onChangeScriptCode(e.target.value)}
-            placeholder="// Write JS using api.getTag(), api.setPusher(), api.addPart()..."
           />
 
-          <label className="form-checkbox-row" style={{ fontSize: 11 }}>
-            <input
-              type="checkbox"
-              checked={scriptLoopEnabled}
-              onChange={(e) => onToggleScriptLoop(e.target.checked)}
-            />
-            <span>
-              {lang === "th"
-                ? "รันโค้ดวนทุกเฟรมตอน SIMULATE"
-                : "Run Script Every Frame in SIM"}
-            </span>
-          </label>
+          {scriptError && <div className="form-error mono">{scriptError}</div>}
 
-          <button className="eng-btn sm primary" onClick={onRunScriptOnce}>
-            ▶ {lang === "th" ? "รันโค้ด 1 ครั้ง (Run Once)" : "Run Script Once"}
-          </button>
-
-          {scriptError && <div className="warn-badge mono">ERR: {scriptError}</div>}
-
-          <div className="script-help mono">
-            API: api.getTag(id), api.setTag(id, v), api.setPusher(bool), api.setStopper(bool),
-            api.haltBelt(bool), api.spawnPart(), api.setPartTransform(name, [x,y,z], deg),
-            api.addPart(type, name, [x,y,z], [sx,sy,sz])
+          <div className="btn-pair">
+            <button className="eng-btn sm primary" onClick={onRunScriptOnce}>
+              {isTh ? "รันโค้ด 1 ครั้ง" : "Run Once"}
+            </button>
+            <button
+              className={`eng-btn sm ${scriptLoopEnabled ? "run-active" : ""}`}
+              onClick={() => onToggleScriptLoop(!scriptLoopEnabled)}
+            >
+              {scriptLoopEnabled
+                ? isTh
+                  ? "ลูปทำงาน: ON"
+                  : "Loop: ON"
+                : isTh
+                ? "ลูปทำงาน: OFF"
+                : "Loop: OFF"}
+            </button>
           </div>
         </div>
       )}

@@ -38,6 +38,8 @@ import {
   compileUserScript,
   evaluateCondition,
   parseTypedValue,
+  stepRuleWithTimer,
+  type TimerState,
   type LogicOverrides,
   type LogicRule,
   type LogicScriptApi,
@@ -539,6 +541,7 @@ export default function Machine3DStudio({
   const sensorStateRef = useRef(new Map<string, boolean>());
   const prevLaserFiringRef = useRef<boolean>(false);
   const prevRuleMatchRef = useRef(new Map<string, boolean>());
+  const timerStatesRef = useRef(new Map<string, TimerState>());
   const lastTagWriteRef = useRef(new Map<string, { val: string; ts: number }>());
   const compiledScriptRef = useRef<((api: LogicScriptApi) => void) | null>(null);
   const simTimeRef = useRef<number>(0);
@@ -1173,6 +1176,7 @@ export default function Machine3DStudio({
       resetLegacyOutputsOff();
       runtime.reset(objectsRef.current, meshMapRef.current, pushTagToCore);
       prevRuleMatchRef.current.clear();
+      timerStatesRef.current.clear();
       simTimeRef.current = 0;
 
       simCountersRef.current = {
@@ -1270,6 +1274,11 @@ export default function Machine3DStudio({
         if (sourceId === "SIM.DONE") return simCountersRef.current.done;
         if (sourceId === "SIM.OOB") return simCountersRef.current.oobCount;
         if (sourceId === "LASER.FIRING") return prevLaserFiringRef.current;
+        for (const r of rulesRef.current) {
+          if (r.timerName && r.timerName === sourceId) {
+            return Boolean(timerStatesRef.current.get(r.id)?.done);
+          }
+        }
         for (const sItem of objectsRef.current) {
           if (SENSOR_TYPES.has(sItem.type) && sItem.bindTag === sourceId) {
             const legacy = sensorStateRef.current.get(sItem.id);
@@ -1282,12 +1291,20 @@ export default function Machine3DStudio({
       for (const rule of rulesRef.current) {
         if (!rule.enabled) {
           prevRuleMatchRef.current.set(rule.id, false);
+          timerStatesRef.current.delete(rule.id);
           continue;
         }
         const actualVal = resolveSourceValue(rule.whenSource);
-        const matched = evaluateCondition(actualVal, rule.whenOp, rule.whenValue);
+        const rawMatched = evaluateCondition(actualVal, rule.whenOp, rule.whenValue);
+        const matched = stepRuleWithTimer(
+          rule,
+          rawMatched,
+          cfg.simPlaying ? dt : 0,
+          timerStatesRef.current
+        );
         const wasMatched = prevRuleMatchRef.current.get(rule.id) ?? false;
         const risingEdge = matched && !wasMatched;
+        const fallingEdge = !matched && wasMatched;
         prevRuleMatchRef.current.set(rule.id, matched);
 
         if (matched) {
@@ -1310,6 +1327,11 @@ export default function Machine3DStudio({
               else pendingManualSpawnRef.current += 1;
             }
           }
+        } else if (fallingEdge && rule.autoResetTag && rule.doAction === "set_tag" && rule.doTagId) {
+          const targetMeta = tagMetaMap.get(rule.doTagId);
+          const offVal = targetMeta?.data_type === "BOOL" ? false : 0;
+          pushTagToCore(rule.doTagId, offVal, true);
+          tagMap.set(rule.doTagId, offVal);
         }
       }
 

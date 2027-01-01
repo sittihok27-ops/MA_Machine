@@ -740,7 +740,24 @@ export default function BehaviorBlocks({
                             >
                               {isTh ? "วนลูปไป-กลับ" : "Ping-Pong Loop"}
                             </button>
+                            <button
+                              className={`eng-btn sm ${b.playMode === "position" ? "primary" : ""}`}
+                              onClick={() => replaceBlock({ ...b, playMode: "position" })}
+                            >{lang === "th" ? "ตำแหน่ง (D)" : "Position (D)"}</button>
                           </div>
+      {b.playMode === "position" && (
+        <div className="beh-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginTop: 4, width: "100%" }}>
+          <label style={{ fontSize: 11, color: "#94a3b8" }}>{lang === "th" ? "ค่า PLC สูงสุด (100%)" : "PLC Max Value"}</label>
+          <input
+            type="number"
+            min={1}
+            step={10}
+            value={b.posMax ?? 100}
+            onChange={(e) => replaceBlock({ ...b, posMax: Math.max(1, Number(e.target.value) || 100) })}
+            style={{ width: 84, padding: "2px 6px", fontSize: 11 }}
+          />
+        </div>
+      )}
 
                           <div className="bhv-row">
                             <span>{b.playMode === "pingpong" ? (isTh ? "Tag เปิดลูป" : "Gate Tag") : (isTh ? "Tag สั่งเลื่อน" : "Trigger Tag")}</span>

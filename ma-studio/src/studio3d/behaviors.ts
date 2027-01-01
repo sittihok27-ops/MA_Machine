@@ -122,9 +122,10 @@ export interface CarrierBehavior extends BehaviorBase {
 
 export interface LinearBehavior extends BehaviorBase {
   type: "linear";
-  playMode: "tag" | "pingpong";
+  playMode: "tag" | "pingpong" | "position";
   axis: MotionAxis;
   distanceM: number;
+  posMax?: number;
   speedMps: number;
   dwellSec: number;
   triggerTag: string;

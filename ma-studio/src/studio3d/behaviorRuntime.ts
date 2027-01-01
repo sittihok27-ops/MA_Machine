@@ -18,6 +18,48 @@ import {
 } from "./catalog";
 import { buildPartGroup, buildWorkpieceGeometry } from "./geometry";
 
+
+function readTagNumber(tagSource: unknown, tagId?: string): number {
+  if (!tagId || !tagSource) return 0;
+  let src: unknown = tagSource;
+  if (typeof src === "object" && !(src instanceof Map) && !Array.isArray(src)) {
+    const rec = src as Record<string, unknown>;
+    if (!(tagId in rec)) {
+      for (const fnKey of ["getTag", "readTag", "getTagValue", "getValue"]) {
+        if (typeof rec[fnKey] === "function") {
+          const v = (rec[fnKey] as (id: string) => unknown)(tagId);
+          const n = Number(v && typeof v === "object" && "value" in v ? (v as { value: unknown }).value : v);
+          return Number.isFinite(n) ? n : 0;
+        }
+      }
+      for (const k of ["tagValues", "tags", "tagMap", "liveTags", "plcTags", "values", "tagSnapshot"]) {
+        if (rec[k] && typeof rec[k] === "object") {
+          src = rec[k];
+          break;
+        }
+      }
+    }
+  }
+  let raw: unknown;
+  if (typeof src === "function") {
+    raw = (src as (id: string) => unknown)(tagId);
+  } else if (src instanceof Map) {
+    raw = src.get(tagId);
+  } else if (Array.isArray(src)) {
+    raw = (src as Array<{ id?: string; name?: string; value?: unknown }>).find(
+      (t) => t?.id === tagId || t?.name === tagId
+    );
+  } else if (src && typeof src === "object") {
+    raw = (src as Record<string, unknown>)[tagId];
+  }
+  if (raw && typeof raw === "object") {
+    if ("value" in raw) raw = (raw as { value: unknown }).value;
+    else if ("val" in raw) raw = (raw as { val: unknown }).val;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0;
+}
+
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const MAX_LIVE_SPAWNED = 40;
 const MAX_MARKS_PER_PART = 24;
@@ -691,7 +733,15 @@ export class BehaviorRuntime {
           } else {
             const rawOn = lin.triggerTag ? Boolean(tagMap.get(lin.triggerTag)) : false;
             const active = lin.invert ? !rawOn : rawOn;
-            const target = active ? 1 : lin.returnHome ? 0 : st.progress;
+            const target = lin.playMode === "position"
+          ? (() => {
+              const __maxV = Math.max(1e-6, Number(lin.posMax) || 100);
+              const __raw = readTagNumber(ctx.tagMap, lin.triggerTag);
+              let __frac = Math.max(0, Math.min(1, __raw / __maxV));
+              if (lin.invert) __frac = 1 - __frac;
+              return __frac * (1);
+            })()
+          : (active ? 1 : lin.returnHome ? 0 : st.progress);
             if (st.progress < target) st.progress = Math.min(target, st.progress + stepP);
             else if (st.progress > target) st.progress = Math.max(target, st.progress - stepP);
           }

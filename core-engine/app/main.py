@@ -44,6 +44,7 @@ def reload_tags_from_store() -> None:
 
 class SceneObjectItem(BaseModel):
     id: str
+    modelUrl: str | None = None
     type: str
     name: str
     position: list[float]

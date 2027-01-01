@@ -6,9 +6,6 @@ const stlCache = new Map<string, Promise<THREE.BufferGeometry>>();
 const gltfCache = new Map<string, Promise<THREE.Group>>();
 const stlLoader = new STLLoader();
 const gltfLoader = new GLTFLoader();
-
-const TARGET_SIZE = 2.8;
-
 export function resolveModelUrl(modelUrl: string, apiBase = "http://127.0.0.1:8000"): string {
   if (/^https?:\/\//i.test(modelUrl)) return modelUrl;
   const base = apiBase.replace(/\/+$/, "");

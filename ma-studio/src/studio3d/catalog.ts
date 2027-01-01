@@ -32,6 +32,7 @@ export interface CustomPartItem {
   defaultTag: string;
   behaviors: PartBehavior[];
   updatedAt?: string;
+  modelUrl?: string;
 }
 
 export interface CustomLibraryData {
@@ -54,6 +55,7 @@ export interface SceneObjectItem {
   spawner?: SpawnerConfig | null;
   behaviors?: PartBehavior[];
   solidCollider?: boolean;
+  modelUrl?: string;
 }
 
 export function getEffectiveBehaviors(item: SceneObjectItem): PartBehavior[] {

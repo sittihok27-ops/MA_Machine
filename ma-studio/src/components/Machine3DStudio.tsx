@@ -1947,7 +1947,7 @@ export default function Machine3DStudio({
     for (const item of objects) {
       let grp = map.get(item.id);
       if (!grp) {
-        grp = buildPartGroup(item);
+        grp = buildPartGroup(item, apiBase);
         scene.add(grp);
         map.set(item.id, grp);
       }
@@ -2436,6 +2436,7 @@ export default function Machine3DStudio({
       id,
       type: bp ? bp.type : "frame_block",
       name: `${part.name} ${objects.length + 1}`,
+      ...(part.modelUrl ? { modelUrl: part.modelUrl } : {}),
       position: [round2(basePos[0] + offset), basePos[1], round2(basePos[2] + offset)],
       rotationY: 0,
       scale: [...part.defaultScale],
@@ -2450,6 +2451,21 @@ export default function Machine3DStudio({
     setSelectedId(id);
     setInspectorTab(clonedBehaviors.length > 0 ? "blocks" : "object");
     onLog("ok", `MY PART PLACED: ${next.name}`);
+  };
+
+  const handleAddImportedModel = (model: { filename: string; url: string; ext: string }) => {
+    const cleanName = model.filename.replace(/\.[^.]+$/, "");
+    addCustomPartToScene({
+      id: `imp_${Date.now()}`,
+      baseType: "frame_block",
+      name: cleanName,
+      desc: `3D Import (${model.ext.toUpperCase()})`,
+      category: "workpiece",
+      defaultScale: [1, 1, 1],
+      defaultTag: "",
+      behaviors: [],
+      modelUrl: model.url,
+    });
   };
 
   const duplicateSelected = () => {
@@ -2936,7 +2952,10 @@ export default function Machine3DStudio({
             onEditCustomPart={openEditCustomPart}
             onDeleteCustomPart={handleDeleteCustomPart}
             onClose={() => setShowLibrary(false)}
-          />
+          
+          apiBase={apiBase}
+          onImportModel={handleAddImportedModel}
+        />
         )}
 
         <div className="studio3d-viewport-wrap">

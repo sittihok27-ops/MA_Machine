@@ -181,6 +181,77 @@ async def browse_opcua_nodes():
         return {"ok": False, "error": str(exc), "nodes": []}
 
 
+from pathlib import Path as _MPath
+import re as _mre
+from fastapi import Request as _MRequest, HTTPException as _MHTTPException
+from fastapi.responses import FileResponse as _MFileResponse
+
+USER_MODELS_DIR = _MPath(__file__).resolve().parents[1] / "user_models"
+USER_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+ALLOWED_MODEL_EXTS = {".stl", ".glb", ".gltf"}
+
+
+def _safe_model_name(raw_name: str) -> str:
+    base = _MPath(raw_name or "model.stl").name
+    stem = _mre.sub(r"[^a-zA-Z0-9._\u0e00-\u0e7f-]", "_", _MPath(base).stem).strip("._") or "model"
+    ext = _MPath(base).suffix.lower()
+    if ext not in ALLOWED_MODEL_EXTS:
+        raise _MHTTPException(status_code=400, detail=f"รองรับเฉพาะ .stl, .glb, .gltf (ได้รับ {ext or 'ไม่มีนามสกุล'})")
+    return f"{stem}{ext}"
+
+
+@app.get("/api/models")
+async def list_user_models():
+    items = []
+    for fp in sorted(USER_MODELS_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if fp.is_file() and fp.suffix.lower() in ALLOWED_MODEL_EXTS:
+            items.append({
+                "filename": fp.name,
+                "ext": fp.suffix.lower(),
+                "size_kb": round(fp.stat().st_size / 1024, 1),
+                "url": f"/api/models/{fp.name}",
+            })
+    return {"ok": True, "models": items}
+
+
+@app.post("/api/models/upload")
+async def upload_user_model(request: _MRequest, filename: str = "model.stl"):
+    safe_name = _safe_model_name(filename)
+    data = await request.body()
+    if not data:
+        raise _MHTTPException(status_code=400, detail="ไม่พบข้อมูลไฟล์ 3D")
+    if len(data) > 150 * 1024 * 1024:
+        raise _MHTTPException(status_code=413, detail="ไฟล์ใหญ่เกิน 150MB")
+    target = USER_MODELS_DIR / safe_name
+    target.write_bytes(data)
+    return {
+        "ok": True,
+        "filename": safe_name,
+        "ext": target.suffix.lower(),
+        "size_kb": round(len(data) / 1024, 1),
+        "url": f"/api/models/{safe_name}",
+    }
+
+
+@app.get("/api/models/{filename}")
+async def get_user_model(filename: str):
+    safe_name = _MPath(filename).name
+    target = USER_MODELS_DIR / safe_name
+    if not target.exists() or not target.is_file():
+        raise _MHTTPException(status_code=404, detail="ไม่พบไฟล์โมเดล")
+    mtype = "model/gltf-binary" if target.suffix.lower() == ".glb" else "application/octet-stream"
+    return _MFileResponse(target, filename=safe_name, media_type=mtype)
+
+
+@app.delete("/api/models/{filename}")
+async def delete_user_model(filename: str):
+    safe_name = _MPath(filename).name
+    target = USER_MODELS_DIR / safe_name
+    if target.exists() and target.is_file():
+        target.unlink()
+    return {"ok": True, "filename": safe_name}
+
+
 @app.get("/api/drivers/opcua")
 async def get_opcua_status():
     return opcua_driver.get_status()

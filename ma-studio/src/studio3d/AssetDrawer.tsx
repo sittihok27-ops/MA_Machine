@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import {
   PART_CATALOG,
   PART_CATEGORIES,
@@ -18,6 +18,9 @@ interface AssetDrawerProps {
   onEditCustomPart?: (part: CustomPartItem) => void;
   onDeleteCustomPart?: (part: CustomPartItem) => void;
   onClose: () => void;
+
+  apiBase?: string;
+  onImportModel?: (model: { filename: string; url: string; ext: string }) => void;
 }
 
 const CAT_BADGE_COLOR: Record<PartCategory, string> = {
@@ -30,6 +33,8 @@ const CAT_BADGE_COLOR: Record<PartCategory, string> = {
 };
 
 export default function AssetDrawer({
+  apiBase = "http://127.0.0.1:8000",
+  onImportModel,
   lang = "en",
   customParts = [],
   customCategories = [],
@@ -83,6 +88,71 @@ export default function AssetDrawer({
     return part.category;
   };
 
+  /* v2.6 Imported 3D Models (.STL / .GLB) */
+  const modelFileRef = useRef<HTMLInputElement | null>(null);
+  const [uploadedModels, setUploadedModels] = useState<
+    Array<{ filename: string; ext: string; size_kb: number; url: string }>
+  >([]);
+  const [modelUploading, setModelUploading] = useState(false);
+  const [modelUploadMsg, setModelUploadMsg] = useState("");
+
+  const fetchUploadedModels = async () => {
+    try {
+      const res = await fetch(`${apiBase.replace(/\/+$/, "")}/api/models`);
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.models)) {
+        setUploadedModels(data.models);
+      }
+    } catch {
+      /* ignore offline */
+    }
+  };
+
+  useEffect(() => {
+    fetchUploadedModels();
+  }, [apiBase]);
+
+  const handleModelUpload = async (file: File) => {
+    setModelUploading(true);
+    setModelUploadMsg("");
+    try {
+      const base = apiBase.replace(/\/+$/, "");
+      const res = await fetch(
+        `${base}/api/models/upload?filename=${encodeURIComponent(file.name)}`,
+        { method: "POST", body: file }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setModelUploadMsg(data.detail || "Upload failed");
+      } else {
+        setModelUploadMsg(
+          lang === "th" ? `นำเข้า ${data.filename} สำเร็จ` : `Imported ${data.filename}`
+        );
+        await fetchUploadedModels();
+        onImportModel?.({ filename: data.filename, url: data.url, ext: data.ext });
+      }
+    } catch {
+      setModelUploadMsg(
+        lang === "th" ? "ติดต่อ Core Engine ไม่ได้" : "Cannot reach Core Engine"
+      );
+    } finally {
+      setModelUploading(false);
+      if (modelFileRef.current) modelFileRef.current.value = "";
+    }
+  };
+
+  const handleDeleteUploadedModel = async (filename: string) => {
+    try {
+      const base = apiBase.replace(/\/+$/, "");
+      await fetch(`${base}/api/models/${encodeURIComponent(filename)}`, {
+        method: "DELETE",
+      });
+      await fetchUploadedModels();
+    } catch {
+      /* ignore */
+    }
+  };
+
   return (
     <aside className="asset-drawer">
       <div className="pane-titlebar">
@@ -133,6 +203,111 @@ export default function AssetDrawer({
             </button>
           ))}
         </div>
+      </div>
+      {/* v2.6 Import 3D Model (.STL / .GLB) */}
+      <div
+        style={{
+          padding: "8px 10px",
+          borderBottom: "1px solid var(--border-subtle, #1e293b)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 6,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <input
+            ref={modelFileRef}
+            type="file"
+            accept=".stl,.glb,.gltf"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleModelUpload(f);
+            }}
+          />
+          <button
+            type="button"
+            className="eng-btn"
+            disabled={modelUploading}
+            style={{
+              flex: 1,
+              fontSize: 12,
+              padding: "6px 8px",
+              borderColor: "var(--accent, #38bdf8)",
+            }}
+            onClick={() => modelFileRef.current?.click()}
+          >
+            {modelUploading
+              ? lang === "th"
+                ? "กำลังอัปโหลด 3D..."
+                : "Uploading 3D..."
+              : lang === "th"
+              ? "+ นำเข้าไฟล์ 3D (.STL / .GLB)"
+              : "+ Import 3D (.STL / .GLB)"}
+          </button>
+        </div>
+        {modelUploadMsg && (
+          <div style={{ fontSize: 11, color: "#38bdf8" }}>{modelUploadMsg}</div>
+        )}
+        {uploadedModels.length > 0 && (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              maxHeight: 120,
+              overflowY: "auto",
+            }}
+          >
+            {uploadedModels.map((m) => (
+              <div
+                key={m.filename}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  padding: "4px 6px",
+                  borderRadius: 5,
+                  background: "rgba(56, 189, 248, 0.08)",
+                  border: "1px solid rgba(56, 189, 248, 0.25)",
+                  fontSize: 11,
+                }}
+              >
+                <span
+                  style={{
+                    flex: 1,
+                    cursor: "pointer",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                  title={m.filename}
+                  onClick={() =>
+                    onImportModel?.({ filename: m.filename, url: m.url, ext: m.ext })
+                  }
+                >
+                  📦 {m.filename} ({m.size_kb} KB)
+                </span>
+                <button
+                  type="button"
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    color: "#f87171",
+                    cursor: "pointer",
+                    fontSize: 11,
+                    padding: "0 4px",
+                  }}
+                  title="Delete"
+                  onClick={() => handleDeleteUploadedModel(m.filename)}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="pane-scroll" style={{ padding: 6, display: "flex", flexDirection: "column", gap: 5 }}>

@@ -1,3 +1,4 @@
+import { attachExternalModel } from "./modelLoader";
 import * as THREE from "three";
 import type { SceneObjectItem, WorkpieceShape } from "./catalog";
 
@@ -74,7 +75,7 @@ export function buildWorkpieceGeometry(
 /* =====================================================================
    Modular Industrial 3D Part Builder (Realistic Mechanical Alignment)
    ===================================================================== */
-export function buildPartGroup(item: SceneObjectItem): THREE.Group {
+export function buildPartGroup(item: SceneObjectItem, apiBase = "http://127.0.0.1:8000"): THREE.Group {
   const root = new THREE.Group();
   root.userData.sceneObjId = item.id;
   root.userData.partType = item.type;
@@ -110,7 +111,10 @@ export function buildPartGroup(item: SceneObjectItem): THREE.Group {
     roughness: 0.45,
   });
 
-  switch (item.type) {
+  if (item.modelUrl) {
+    attachExternalModel(root, item.modelUrl, apiBase);
+  } else {
+    switch (item.type) {
     /* ------------------------------------------------------------------
        1. WORKPIECE SPAWNER & DESPAWNER
        ------------------------------------------------------------------ */
@@ -801,6 +805,7 @@ export function buildPartGroup(item: SceneObjectItem): THREE.Group {
       root.add(blk);
       break;
     }
+  }
   }
 
   return root;

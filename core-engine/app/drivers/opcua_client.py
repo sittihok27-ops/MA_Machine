@@ -1,6 +1,7 @@
 import asyncio
 from typing import Any, Callable
 from app.core.models import DataType, TagQuality
+from app.drivers.settings_store import load_driver_settings, save_driver_section
 
 try:
     from asyncua import Client, ua
@@ -17,10 +18,12 @@ class OpcUaDriver:
     def __init__(self, tag_engine: Any) -> None:
         self.tag_engine = tag_engine
         self.on_change: Callable[[], None] | None = None
-        self.endpoint_url: str = "opc.tcp://127.0.0.1:52250"
+        saved = load_driver_settings().get("opcua", {})
+        self.endpoint_url: str = str(saved.get("endpoint_url") or "opc.tcp://127.0.0.1:52250")
         self.enabled: bool = False
         self.connected: bool = False
-        self.poll_ms: int = 250
+        self.poll_ms: int = int(saved.get("poll_ms") or 250)
+        self._auto_connect: bool = bool(saved.get("auto_connect", False))
         self.last_error: str = ""
         self._client: Any = None
         self._lock = asyncio.Lock()
@@ -69,6 +72,12 @@ class OpcUaDriver:
                     self.last_error = "Missing 'asyncua' package. Run: pip install asyncua"
                 else:
                     await self._connect_client()
+            self._auto_connect = bool(enabled)
+            save_driver_section("opcua", {
+                "endpoint_url": self.endpoint_url,
+                "poll_ms": self.poll_ms,
+                "auto_connect": self._auto_connect,
+            })
         return self.get_status()
 
     async def _connect_client(self) -> bool:
@@ -245,6 +254,16 @@ class OpcUaDriver:
             return
         self._running = True
         self._task = asyncio.create_task(self._poll_loop())
+        if self._auto_connect and HAS_ASYNCUA:
+            asyncio.create_task(self._try_auto_connect())
+
+    async def _try_auto_connect(self) -> None:
+        async with self._lock:
+            ok = await self._connect_client()
+            if ok:
+                self.enabled = True
+                if self.on_change:
+                    self.on_change()
 
     async def stop(self) -> None:
         self._running = False

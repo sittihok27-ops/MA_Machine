@@ -330,6 +330,7 @@ export default function App() {
   const [opcBrowseLoading, setOpcBrowseLoading] = useState(false);
   const [opcBrowseError, setOpcBrowseError] = useState("");
   const [opcBrowseQuery, setOpcBrowseQuery] = useState("");
+  const [opcHideSys, setOpcHideSys] = useState(true);
   const [opcBrowseNodes, setOpcBrowseNodes] = useState<
     Array<{ node_id: string; name: string; path: string; data_type: string }>
   >([]);
@@ -652,7 +653,7 @@ export default function App() {
     if (found) {
       setQuickWriteVal(found.value === null ? "" : String(found.value));
     }
-  }, [selectedTagId, tags]);
+  }, [selectedTagId]);
 
   /* Pane Drag Resizing */
   useEffect(() => {
@@ -1260,6 +1261,15 @@ export default function App() {
               </button>
             </div>
 
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#94a3b8", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={opcHideSys}
+                onChange={(e) => setOpcHideSys(e.target.checked)}
+              />
+              {lang === "th" ? "ซ่อน System Tag (พวก $ และ SYSTEM)" : "Hide System Tags ($ / SYSTEM)"}
+            </label>
+
             {opcBrowseError && (
               <div style={{ color: "#f87171", fontSize: 13 }}>{opcBrowseError}</div>
             )}
@@ -1272,12 +1282,23 @@ export default function App() {
               ) : (
                 (() => {
                   const q = opcBrowseQuery.trim().toLowerCase();
-                  const filtered = opcBrowseNodes.filter(
-                    (n) =>
-                      !q ||
-                      n.path.toLowerCase().includes(q) ||
-                      n.node_id.toLowerCase().includes(q)
-                  );
+                  const filtered = opcBrowseNodes
+                    .filter((n) => {
+                      if (
+                        opcHideSys &&
+                        (n.name.startsWith("$") ||
+                          n.path.includes(".$") ||
+                          n.path.toUpperCase().startsWith("SYSTEM."))
+                      ) {
+                        return false;
+                      }
+                      return (
+                        !q ||
+                        n.path.toLowerCase().includes(q) ||
+                        n.node_id.toLowerCase().includes(q)
+                      );
+                    })
+                    .sort((a, b) => a.path.localeCompare(b.path));
                   if (filtered.length === 0) {
                     return (
                       <div style={{ padding: 16, textAlign: "center", color: "#94a3b8", fontSize: 13 }}>

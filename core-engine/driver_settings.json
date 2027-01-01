@@ -1,0 +1,7 @@
+{
+  "opcua": {
+    "endpoint_url": "opc.tcp://127.0.0.1:52250",
+    "poll_ms": 250,
+    "auto_connect": true
+  }
+}

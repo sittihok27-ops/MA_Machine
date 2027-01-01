@@ -1,3 +1,4 @@
+from app.drivers.settings_store import load_driver_settings, save_driver_section
 import asyncio
 import re
 import struct
@@ -56,6 +57,14 @@ class MitsubishiMCDriver:
         self._task: asyncio.Task | None = None
         self._running = False
 
+        _saved_mc = load_driver_settings().get("mitsubishi_mc", {})
+        if _saved_mc.get("host"):
+            self.host = str(_saved_mc["host"])
+        if _saved_mc.get("port"):
+            self.port = int(_saved_mc["port"])
+        if hasattr(self, "poll_ms") and _saved_mc.get("poll_ms"):
+            self.poll_ms = int(_saved_mc["poll_ms"])
+
     def get_status(self) -> dict[str, Any]:
         return {
             "host": self.host,
@@ -78,6 +87,11 @@ class MitsubishiMCDriver:
             self.last_error = ""
             if self.enabled:
                 await self._connect_socket()
+        save_driver_section("mitsubishi_mc", {
+            "host": self.host,
+            "port": self.port,
+            "poll_ms": getattr(self, "poll_ms", 250),
+        })
         return self.get_status()
 
     async def _connect_socket(self) -> bool:

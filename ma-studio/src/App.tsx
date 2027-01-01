@@ -325,6 +325,36 @@ export default function App() {
   const [mcBusy, setMcBusy] = useState<boolean>(false);
 
   /* v2.4 OPC UA Client Connection State */
+  /* v2.5 OPC UA Tag Browser State */
+  const [opcBrowseOpen, setOpcBrowseOpen] = useState(false);
+  const [opcBrowseLoading, setOpcBrowseLoading] = useState(false);
+  const [opcBrowseError, setOpcBrowseError] = useState("");
+  const [opcBrowseQuery, setOpcBrowseQuery] = useState("");
+  const [opcBrowseNodes, setOpcBrowseNodes] = useState<
+    Array<{ node_id: string; name: string; path: string; data_type: string }>
+  >([]);
+
+  const openOpcBrowseModal = async () => {
+    setOpcBrowseOpen(true);
+    setOpcBrowseLoading(true);
+    setOpcBrowseError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/drivers/opcua/browse`);
+      const data = await res.json();
+      if (!data.ok) {
+        setOpcBrowseNodes([]);
+        setOpcBrowseError(data.error || "Cannot browse OPC UA nodes");
+      } else {
+        setOpcBrowseNodes(Array.isArray(data.nodes) ? data.nodes : []);
+      }
+    } catch {
+      setOpcBrowseNodes([]);
+      setOpcBrowseError(lang === "th" ? "ติดต่อ Core Engine ไม่ได้" : "Cannot reach Core Engine");
+    } finally {
+      setOpcBrowseLoading(false);
+    }
+  };
+
   const [opcModalOpen, setOpcModalOpen] = useState<boolean>(false);
   const [opcUrl, setOpcUrl] = useState<string>("opc.tcp://127.0.0.1:49320");
   const [opcPollMs, setOpcPollMs] = useState<number>(250);
@@ -860,9 +890,16 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ value }),
       });
-      const json = await res.json();
+      const raw = await res.text();
+      let detail = res.statusText;
+      try {
+        const json = JSON.parse(raw);
+        detail = json.detail ?? detail;
+      } catch {
+        if (raw) detail = raw.slice(0, 140);
+      }
       if (!res.ok) {
-        pushLog("alm", `WRITE REJECTED [${tagId}]: ${json.detail ?? res.statusText}`);
+        pushLog("alm", `WRITE REJECTED [${tagId}] (${res.status}): ${detail}`);
         return;
       }
       pushLog("cmd", `WRITE [${tagId}] = ${String(value)}`);
@@ -1157,6 +1194,142 @@ export default function App() {
                   {lang === "th" ? "ปิด" : "Close"}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* v2.5 OPC UA Tag Browser Modal */}
+      {opcBrowseOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.68)",
+            zIndex: 9999,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+          onClick={() => setOpcBrowseOpen(false)}
+        >
+          <div
+            style={{
+              width: "min(620px, 92vw)",
+              maxHeight: "80vh",
+              background: "#0f172a",
+              border: "1px solid #334155",
+              borderRadius: 10,
+              padding: 16,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              color: "#e2e8f0",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 15 }}>
+                {lang === "th" ? "เลือก Tag จาก OPC UA Server" : "OPC UA Tag Browser"}
+              </strong>
+              <button
+                type="button"
+                className="eng-btn"
+                style={{ padding: "4px 10px" }}
+                onClick={() => setOpcBrowseOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                className="eng-input mono"
+                style={{ flex: 1 }}
+                placeholder={lang === "th" ? "ค้นหา เช่น Device2, X0, M0..." : "Search e.g. Device2, X0, M0..."}
+                value={opcBrowseQuery}
+                onChange={(e) => setOpcBrowseQuery(e.target.value)}
+              />
+              <button
+                type="button"
+                className="eng-btn"
+                disabled={opcBrowseLoading}
+                onClick={openOpcBrowseModal}
+              >
+                {opcBrowseLoading ? "..." : lang === "th" ? "รีเฟรช" : "Refresh"}
+              </button>
+            </div>
+
+            {opcBrowseError && (
+              <div style={{ color: "#f87171", fontSize: 13 }}>{opcBrowseError}</div>
+            )}
+
+            <div style={{ overflowY: "auto", flex: 1, border: "1px solid #1e293b", borderRadius: 6 }}>
+              {opcBrowseLoading ? (
+                <div style={{ padding: 16, textAlign: "center", color: "#94a3b8" }}>
+                  {lang === "th" ? "กำลังสแกน Tag จาก OPC UA..." : "Scanning OPC UA nodes..."}
+                </div>
+              ) : (
+                (() => {
+                  const q = opcBrowseQuery.trim().toLowerCase();
+                  const filtered = opcBrowseNodes.filter(
+                    (n) =>
+                      !q ||
+                      n.path.toLowerCase().includes(q) ||
+                      n.node_id.toLowerCase().includes(q)
+                  );
+                  if (filtered.length === 0) {
+                    return (
+                      <div style={{ padding: 16, textAlign: "center", color: "#94a3b8", fontSize: 13 }}>
+                        {lang === "th" ? "ไม่พบรายการ Tag" : "No tags found"}
+                      </div>
+                    );
+                  }
+                  return filtered.map((n) => (
+                    <div
+                      key={n.node_id}
+                      onClick={() => {
+                        setFormState((prev: any) => ({
+                          ...prev,
+                          address: n.node_id,
+                          data_type: ["BOOL", "INT", "FLOAT", "STRING"].includes(n.data_type)
+                            ? (n.data_type as any)
+                            : prev.data_type,
+                        }));
+                        setOpcBrowseOpen(false);
+                      }}
+                      style={{
+                        padding: "8px 12px",
+                        borderBottom: "1px solid #1e293b",
+                        cursor: "pointer",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{n.path}</div>
+                        <div className="mono" style={{ fontSize: 11, color: "#94a3b8" }}>
+                          {n.node_id}
+                        </div>
+                      </div>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          padding: "2px 6px",
+                          borderRadius: 4,
+                          background: "#1e293b",
+                          color: "#38bdf8",
+                        }}
+                      >
+                        {n.data_type}
+                      </span>
+                    </div>
+                  ));
+                })()
+              )}
             </div>
           </div>
         </div>
@@ -2070,12 +2243,26 @@ export default function App() {
                     </div>
                     <div className="form-field">
                       <label>{t.lblAddress}</label>
-                      <input
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <input
                         className="eng-input mono"
                         placeholder="e.g. X0 / Y0 / M0 / D100"
                         value={formState.address}
                         onChange={(e) => setFormState({ ...formState, address: e.target.value })}
                       />
+                      </div>
+                      {formState.driver === "opcua" && (
+                        <button
+                          type="button"
+                          className="eng-btn"
+                          style={{ whiteSpace: "nowrap", padding: "6px 10px", fontSize: 12 }}
+                          onClick={openOpcBrowseModal}
+                        >
+                          {lang === "th" ? "เลือก Tag" : "Browse"}
+                        </button>
+                      )}
+                    </div>
                     </div>
                     <div className="form-field">
                       <label>{t.lblType}</label>

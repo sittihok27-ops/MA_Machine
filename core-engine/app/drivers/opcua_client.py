@@ -166,6 +166,80 @@ class OpcUaDriver:
                 self.last_error = f"Write [{node_id}] failed: {exc}"
                 raise
 
+    def _map_variant_type(self, vtype: Any) -> str:
+        if vtype == ua.VariantType.Boolean:
+            return "BOOL"
+        if vtype in (ua.VariantType.Float, ua.VariantType.Double):
+            return "FLOAT"
+        if vtype == ua.VariantType.String:
+            return "STRING"
+        return "INT"
+
+    async def browse_nodes(self, max_depth: int = 4, max_nodes: int = 300) -> list[dict[str, Any]]:
+        if not HAS_ASYNCUA:
+            raise RuntimeError("Missing 'asyncua' package.")
+        if not self.enabled:
+            raise RuntimeError("กรุณากดเชื่อมต่อ OPC UA Server ก่อนใช้งาน Browse Tag")
+        async with self._lock:
+            if not self.connected or self._client is None:
+                ok = await self._connect_client()
+                if not ok or self._client is None:
+                    raise ConnectionError(self.last_error or "OPC UA not connected")
+
+            results: list[dict[str, Any]] = []
+            visited: set[str] = set()
+            root = getattr(getattr(self._client, "nodes", None), "objects", None)
+            if root is None:
+                root = self._client.get_node(ua.ObjectIds.ObjectsFolder)
+
+            async def walk(node: Any, prefix: str, depth: int) -> None:
+                if depth > max_depth or len(results) >= max_nodes:
+                    return
+                try:
+                    children = await node.get_children()
+                except Exception:
+                    return
+                for child in children:
+                    if len(results) >= max_nodes:
+                        break
+                    nid = child.nodeid
+                    nid_str = nid.to_string()
+                    if nid_str in visited:
+                        continue
+                    visited.add(nid_str)
+                    if nid.NamespaceIndex == 0 and nid.Identifier in (2253, 23470):
+                        continue
+                    try:
+                        bname = await child.read_browse_name()
+                        name = str(getattr(bname, "Name", "") or nid_str)
+                    except Exception:
+                        name = nid_str
+                    if depth == 0 and name == "Server":
+                        continue
+                    try:
+                        nclass = await child.read_node_class()
+                    except Exception:
+                        continue
+                    path = f"{prefix}.{name}" if prefix else name
+                    if nclass == ua.NodeClass.Variable:
+                        dtype = "INT"
+                        try:
+                            vt = await child.read_data_type_as_variant_type()
+                            dtype = self._map_variant_type(vt)
+                        except Exception:
+                            pass
+                        results.append({
+                            "node_id": nid_str,
+                            "name": name,
+                            "path": path,
+                            "data_type": dtype,
+                        })
+                    elif nclass == ua.NodeClass.Object:
+                        await walk(child, path, depth + 1)
+
+            await walk(root, "", 0)
+            return results
+
     async def start(self) -> None:
         if self._running:
             return

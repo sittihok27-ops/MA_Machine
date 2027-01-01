@@ -172,6 +172,15 @@ class OpcUaConfigRequest(BaseModel):
     poll_ms: int = 250
 
 
+@app.get("/api/drivers/opcua/browse")
+async def browse_opcua_nodes():
+    try:
+        nodes = await opcua_driver.browse_nodes()
+        return {"ok": True, "nodes": nodes}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "nodes": []}
+
+
 @app.get("/api/drivers/opcua")
 async def get_opcua_status():
     return opcua_driver.get_status()

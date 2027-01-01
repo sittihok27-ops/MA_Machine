@@ -2453,7 +2453,8 @@ export default function Machine3DStudio({
     onLog("ok", `MY PART PLACED: ${next.name}`);
   };
 
-  const handleAddImportedModel = (model: { filename: string; url: string; ext: string }) => {
+  const handleAddImportedModel = (model: { filename: string; url: string; ext: string; scale?: number }) => {
+    const s = model.scale ?? 1;
     const cleanName = model.filename.replace(/\.[^.]+$/, "");
     addCustomPartToScene({
       id: `imp_${Date.now()}`,
@@ -2461,7 +2462,7 @@ export default function Machine3DStudio({
       name: cleanName,
       desc: `3D Import (${model.ext.toUpperCase()})`,
       category: "workpiece",
-      defaultScale: [1, 1, 1],
+      defaultScale: [s, s, s],
       defaultTag: "",
       behaviors: [],
       modelUrl: model.url,

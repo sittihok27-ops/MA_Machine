@@ -20,7 +20,7 @@ interface AssetDrawerProps {
   onClose: () => void;
 
   apiBase?: string;
-  onImportModel?: (model: { filename: string; url: string; ext: string }) => void;
+  onImportModel?: (model: { filename: string; url: string; ext: string; scale?: number }) => void;
 }
 
 const CAT_BADGE_COLOR: Record<PartCategory, string> = {
@@ -95,6 +95,7 @@ export default function AssetDrawer({
   >([]);
   const [modelUploading, setModelUploading] = useState(false);
   const [modelUploadMsg, setModelUploadMsg] = useState("");
+  const [importScale, setImportScale] = useState<number>(3);
 
   const fetchUploadedModels = async () => {
     try {
@@ -129,7 +130,7 @@ export default function AssetDrawer({
           lang === "th" ? `นำเข้า ${data.filename} สำเร็จ` : `Imported ${data.filename}`
         );
         await fetchUploadedModels();
-        onImportModel?.({ filename: data.filename, url: data.url, ext: data.ext });
+        onImportModel?.({ filename: data.filename, url: data.url, ext: data.ext, scale: importScale });
       }
     } catch {
       setModelUploadMsg(
@@ -246,6 +247,29 @@ export default function AssetDrawer({
               : "+ Import 3D (.STL / .GLB)"}
           </button>
         </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 11, color: "#94a3b8" }}>
+            {lang === "th" ? "สเกล:" : "Scale:"}
+          </span>
+          {[1, 2, 3, 5, 10].map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setImportScale(s)}
+              style={{
+                fontSize: 10,
+                padding: "2px 6px",
+                borderRadius: 4,
+                cursor: "pointer",
+                border: importScale === s ? "1px solid #38bdf8" : "1px solid #334155",
+                background: importScale === s ? "rgba(56, 189, 248, 0.22)" : "transparent",
+                color: importScale === s ? "#e0f2fe" : "#94a3b8",
+              }}
+            >
+              {s}x
+            </button>
+          ))}
+        </div>
         {modelUploadMsg && (
           <div style={{ fontSize: 11, color: "#38bdf8" }}>{modelUploadMsg}</div>
         )}
@@ -284,7 +308,7 @@ export default function AssetDrawer({
                   }}
                   title={m.filename}
                   onClick={() =>
-                    onImportModel?.({ filename: m.filename, url: m.url, ext: m.ext })
+                    onImportModel?.({ filename: m.filename, url: m.url, ext: m.ext, scale: importScale })
                   }
                 >
                   📦 {m.filename} ({m.size_kb} KB)

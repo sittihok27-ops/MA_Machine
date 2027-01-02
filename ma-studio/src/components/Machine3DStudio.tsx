@@ -36,6 +36,7 @@ import {
   type LogicRule,
   type LogicScriptApi,
 } from "../studio3d/logic";
+import { emitStudioEvent, onStudioEvent } from "../utils/studioBus";
 
 export type { SceneObjectItem };
 
@@ -374,6 +375,58 @@ export default function Machine3DStudio({
   type CadObj = (typeof cadObjs)[number];
   const cadT = (th: string, en: string) => (lang === "th" ? th : en);
   const [cadSelectedIds, setCadSelectedIds] = useState<string[]>([]);
+  const [cadSelectOnly, setCadSelectOnly] = useState<boolean>(false);
+  const cadSelectOnlyRef = useRef<boolean>(false);
+  useEffect(() => {
+    cadSelectOnlyRef.current = cadSelectOnly;
+    const g = cadGizmoRef.current as unknown as { visible?: boolean; enabled?: boolean } | null;
+    if (g) {
+      if (typeof g.visible === "boolean") g.visible = !cadSelectOnly;
+      if (typeof g.enabled === "boolean") g.enabled = !cadSelectOnly;
+    }
+    const sc = cadSceneRef.current;
+    if (sc) {
+      sc.traverse((child) => {
+        const c = child as unknown as Record<string, unknown>;
+        const nm = (child.name || "").toLowerCase();
+        if (c.isTransformControls || c.isTransformControlsGizmo || nm.includes("transformcontrols") || nm.includes("gizmo")) {
+          if (cadSelectOnly) {
+            if (child.userData.__cadOrigVis === undefined) child.userData.__cadOrigVis = child.visible;
+            child.visible = false;
+          } else if (child.userData.__cadOrigVis !== undefined) {
+            child.visible = Boolean(child.userData.__cadOrigVis);
+            delete child.userData.__cadOrigVis;
+          }
+        }
+      });
+    }
+  }, [cadSelectOnly]);
+  useEffect(() => {
+    const onToolBtnClick = (ev: MouseEvent) => {
+      const btn = (ev.target as HTMLElement | null)?.closest("button");
+      if (!btn) return;
+      const txt = btn.textContent || "";
+      if (txt.includes("Move (W)") || txt.includes("Rotate (E)") || txt.includes("Stretch (R)")) {
+        setCadSelectOnly(false);
+      }
+    };
+    document.addEventListener("click", onToolBtnClick);
+    return () => document.removeEventListener("click", onToolBtnClick);
+  }, []);
+  const cadPrevModeRef = useRef<string>(studioMode);
+  useEffect(() => {
+    return onStudioEvent("ma:sim-mode", ({ simulate }) => {
+      if (simulate) setStudioMode("simulate");
+      else setStudioMode("edit");
+    });
+  }, []);
+  useEffect(() => {
+    if (cadPrevModeRef.current !== "simulate" && studioMode === "simulate") {
+      emitStudioEvent("ma:plc-run", { run: true });
+      setCadSelectOnly(false);
+    }
+    cadPrevModeRef.current = studioMode;
+  }, [studioMode]);
   const [cadMarquee, setCadMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [cadCtxMenu, setCadCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const cadClipboardRef = useRef<CadObj[]>([]);
@@ -963,6 +1016,7 @@ const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
       };
 
       const hitsGizmoAt = (clientX: number, clientY: number): boolean => {
+        if (cadSelectOnlyRef.current) return false;
         if (cadGizmoRef.current?.dragging) return true;
         const sc = cadSceneRef.current;
         const ray = makeRay(clientX, clientY);
@@ -1295,6 +1349,8 @@ const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
         if (all[0]) setSelectedId(all[0]);
       }
       else if (e.key === "F2") { e.preventDefault(); cadRenameSelected(); }
+      else if (k === "q" && !mod) { e.preventDefault(); setCadSelectOnly(true); }
+      else if ((k === "w" || k === "e" || k === "r") && !mod) { setCadSelectOnly(false); }
       else if (k === "f" && !mod) { e.preventDefault(); cadFocusSelected(); }
       else if (e.key === "Home") { e.preventDefault(); cadResetCamera(); }
       else if (e.key === "Delete") {
@@ -3833,48 +3889,35 @@ const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
           <button className="eng-btn sm" onClick={() => setCameraPreset("iso")}>Iso</button>
           <button className="eng-btn sm" onClick={() => setCameraPreset("top")}>Top</button>
           <button className="eng-btn sm" onClick={() => setCameraPreset("front")}>Front</button>
-            <span style={{ width: 1, height: 16, background: "#334155", margin: "0 4px", display: "inline-block" }} />
+            <span className="cad-tb-sep" />
             <button
               type="button"
+              className="cad-tb-btn"
               onClick={cadGroupSelected}
               disabled={cadSelectedIds.length < 2}
               title="Group Selected (Ctrl+G)"
-              style={{
-                fontSize: 11, padding: "3px 8px", borderRadius: 4,
-                cursor: cadSelectedIds.length >= 2 ? "pointer" : "not-allowed",
-                opacity: cadSelectedIds.length >= 2 ? 1 : 0.72,
-                border: "1px solid #64748b", background: "#1e293b", color: "#f8fafc"
-              }}
             >
               {cadT("รวมกรุ๊ป", "Group")}
             </button>
             <button
               type="button"
+              className="cad-tb-btn"
               onClick={cadUngroupSelected}
               disabled={!cadHasGroupSelected}
               title="Ungroup (Ctrl+Shift+G)"
-              style={{
-                fontSize: 11, padding: "3px 8px", borderRadius: 4,
-                cursor: cadHasGroupSelected ? "pointer" : "not-allowed",
-                opacity: cadHasGroupSelected ? 1 : 0.72,
-                border: "1px solid #64748b", background: "#1e293b", color: "#f8fafc"
-              }}
             >
               {cadT("ปลดกรุ๊ป", "Ungroup")}
             </button>
             <button
               type="button"
+              className="cad-tb-btn cad-tb-btn-accent"
               onClick={cadFocusSelected}
               title="Focus Selected (F)"
-              style={{
-                fontSize: 11, padding: "3px 8px", borderRadius: 4, cursor: "pointer",
-                border: "1px solid #334155", background: "#1e293b", color: "#38bdf8"
-              }}
             >
               {cadT("โฟกัส (F)", "Focus")}
             </button>
             {cadSelectedIds.length > 1 && (
-              <span style={{ fontSize: 11, color: "#38bdf8", padding: "0 4px", fontWeight: 600 }}>
+              <span className="cad-sel-badge">
                 {cadSelectedIds.length} {cadT("ชิ้น", "sel")}
               </span>
             )}
@@ -4650,6 +4693,9 @@ const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
               </button>
               <button type="button" className="cad-ctx-item" onClick={() => { setInspectorTab("blocks"); setCadCtxMenu(null); }}>
                 <span>{cadT("ผูกแท็ก / Blocks", "Bind Tag / Blocks")}</span><span className="cad-ctx-kbd">Tag</span>
+              </button>
+              <button type="button" className="cad-ctx-item" onClick={() => { emitStudioEvent("ma:navigate-tab", { target: "tags" }); setCadCtxMenu(null); }}>
+                <span>{cadT("เปิดหน้าตั้งค่าแท็ก PLC", "Open Tag Config")}</span><span className="cad-ctx-kbd">PLC</span>
               </button>
               <button type="button" className="cad-ctx-item" onClick={() => { cadToggleLaserTool(); setCadCtxMenu(null); }}>
                 <span>{isSelectedLaser ? cadT("ยกเลิกเป็นหัวเลเซอร์", "Remove Laser Role") : cadT("ตั้งเป็นหัวเลเซอร์", "Set as Laser Head")}</span>

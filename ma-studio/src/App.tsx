@@ -3,6 +3,7 @@ import TrendChart, { type TrendSample } from "./components/TrendChart";
 import Machine3DStudio from "./components/Machine3DStudio";
 import ProjectModal, { type ExampleProjectItem } from "./components/ProjectModal";
 import { DICT, type Lang } from "./i18n";
+import { emitStudioEvent, onStudioEvent } from "./utils/studioBus";
 
 type DataType = "BOOL" | "INT" | "FLOAT" | "STRING";
 
@@ -287,7 +288,7 @@ function MenuCheckItem({
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() =>
-    localStorage.getItem("ma-theme") === "light" ? "light" : "dark"
+    localStorage.getItem("ma-theme") === "light" ? "light" : "light"
   );
   const [accent, setAccent] = useState<AccentMode>(() =>
     localStorage.getItem("ma-accent") === "orange" ? "orange" : "steel"
@@ -299,6 +300,62 @@ export default function App() {
 
   /* Clean 3-Mode Workspace State */
   const [appMode, setAppMode] = useState<AppMode>("monitor");
+
+  // ma_bus_app_hook: GXW3/Workbench tab routing, hide top Examples tab, and Run<->Simulate sync
+  useEffect(() => {
+    // Hide top-bar Examples tab (keep Examples inside File -> Open Example Project...)
+    const hideTopExamples = () => {
+      const btns = document.querySelectorAll<HTMLButtonElement>(".menubar button, header button");
+      btns.forEach((b) => {
+        if (b.closest(".menu-dropdown, [role='menu']")) return;
+        const txt = (b.textContent || "").trim();
+        if (txt === "Examples" || txt === "ตัวอย่าง") {
+          b.classList.add("ide-hide-nav-example");
+          const prev = b.previousElementSibling as HTMLElement | null;
+          if (prev && ((prev.textContent || "").trim() === "|" || prev.className.includes("sep") || prev.className.includes("div"))) {
+            prev.classList.add("ide-hide-nav-sep");
+          }
+        }
+      });
+    };
+    hideTopExamples();
+    const tHide = window.setTimeout(hideTopExamples, 150);
+
+    const findRunBtn = (): HTMLButtonElement | null => {
+      const direct = document.querySelector<HTMLButtonElement>('[data-ma-run-btn="1"]');
+      if (direct) return direct;
+      const btns = Array.from(document.querySelectorAll<HTMLButtonElement>(".menubar button, header button"));
+      return btns.find((b) => /^(?:▶\s*)?RUN$/i.test((b.textContent || "").trim())) || null;
+    };
+
+    const offNav = onStudioEvent("ma:navigate-tab", ({ target }) => {
+      if (target === "monitor") setAppMode("monitor");
+      if (target === "studio") setAppMode("studio3d");
+      if (target === "tags") setAppMode("config");
+    });
+    const offRun = onStudioEvent("ma:plc-run", ({ run }) => {
+      if (!run) return;
+      const btn = findRunBtn();
+      if (btn && !btn.disabled && !btn.classList.contains("active") && !btn.classList.contains("run-active")) {
+        btn.click();
+      }
+    });
+    const onDocClick = (ev: MouseEvent) => {
+      const runBtn = findRunBtn();
+      const clicked = (ev.target as HTMLElement | null)?.closest("button");
+      if (clicked && runBtn && clicked === runBtn) {
+        emitStudioEvent("ma:sim-mode", { simulate: true });
+      }
+    };
+    document.addEventListener("click", onDocClick);
+    return () => {
+      window.clearTimeout(tHide);
+      offNav();
+      offRun();
+      document.removeEventListener("click", onDocClick);
+    };
+  }, []);
+
   const [monitorTab, setMonitorTab] = useState<MonitorSubTab>("watch");
   const [simActiveInBg, setSimActiveInBg] = useState<boolean>(false);
 

@@ -37,6 +37,7 @@ import {
   type LogicScriptApi,
 } from "../studio3d/logic";
 import { emitStudioEvent, onStudioEvent } from "../utils/studioBus";
+import { StudioRibbon } from "./StudioRibbon";
 
 export type { SceneObjectItem };
 
@@ -2958,7 +2959,7 @@ const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
     const scene = sceneRef.current;
     if (!scene) return;
 
-    scene.background = new THREE.Color(theme === "dark" ? 0x191d22 : 0xe9edf2);
+    scene.background = new THREE.Color(theme === "dark" ? 0x1e2228 : 0xdce4ee);
     if (gridRef.current) {
       scene.remove(gridRef.current);
       gridRef.current.dispose();
@@ -3762,7 +3763,8 @@ const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
 
       {/* Top 3D Bar */}
       <div className="subbar">
-        <div className="subbar-group">
+        <StudioRibbon />
+      <div className="subbar-group wb-legacy-subbar">
           <div className="mode-switch">
             <button
               className={`eng-btn sm ${studioMode === "edit" ? "primary" : ""}`}

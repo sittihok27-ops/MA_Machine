@@ -4,6 +4,8 @@ import Machine3DStudio from "./components/Machine3DStudio";
 import ProjectModal, { type ExampleProjectItem } from "./components/ProjectModal";
 import { DICT, type Lang } from "./i18n";
 import { emitStudioEvent, onStudioEvent } from "./utils/studioBus";
+import { GxMenuExtras } from "./components/GxMenuExtras";
+import { GxNavigationDock } from "./components/GxNavigationDock";
 
 type DataType = "BOOL" | "INT" | "FLOAT" | "STRING";
 
@@ -2860,6 +2862,9 @@ export default function App() {
           </div>
         </footer>
       )}
+    
+      <GxMenuExtras />
+      <GxNavigationDock activeTab={String(appMode)} />
     </div>
   );
 }

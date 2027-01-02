@@ -512,3 +512,727 @@ table tbody td span[class*="pill"] {
   font-size: 11px !important;
   font-weight: 600;
 }
+
+
+/* === Phase 3: GXW3 x ICONICS Workbench Structural Overhaul === */
+.studio3d-shell .wb-legacy-subbar {
+  display: none !important;
+}
+
+.wb-ribbon {
+  display: flex;
+  flex-direction: column;
+  background: var(--ide-bg-bar);
+  border-bottom: 1px solid var(--ide-border);
+  user-select: none;
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+.wb-ribbon-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 8px;
+  background: #dce5f0;
+  border-bottom: 1px solid #bdcad9;
+}
+
+[data-theme="dark"] .wb-ribbon-tabs {
+  background: #1b1f25;
+  border-bottom-color: #323844;
+}
+
+.wb-ribbon-brand {
+  background: #005fa3;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 9px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+.wb-rtab {
+  height: 23px;
+  margin-top: 3px;
+  padding: 0 12px;
+  border: 1px solid transparent !important;
+  border-bottom: none !important;
+  background: transparent;
+  color: var(--ide-text-sub);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 2px 2px 0 0 !important;
+}
+
+.wb-rtab:hover { background: rgba(255, 255, 255, 0.55); color: var(--ide-text); }
+[data-theme="dark"] .wb-rtab:hover { background: rgba(255, 255, 255, 0.07); }
+
+.wb-rtab.active {
+  background: var(--ide-bg-panel) !important;
+  color: var(--ide-accent) !important;
+  border-color: #bdcad9 !important;
+  font-weight: 600;
+  position: relative;
+  top: 1px;
+}
+[data-theme="dark"] .wb-rtab.active { border-color: #383f4a !important; }
+
+.wb-ribbon-status {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-mode-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--ide-border);
+  background: var(--ide-bg-surface);
+  color: var(--ide-text-sub);
+  font-family: var(--ide-mono);
+}
+
+.wb-mode-chip.sim {
+  background: var(--ide-ok-bg);
+  color: var(--ide-ok);
+  border-color: var(--ide-ok);
+}
+
+.wb-sel-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--ide-accent-soft);
+  color: var(--ide-accent);
+  border: 1px solid var(--ide-accent);
+  font-family: var(--ide-mono);
+}
+
+.wb-ribbon-body {
+  display: flex;
+  align-items: stretch;
+  padding: 4px 6px 2px;
+  background: var(--ide-bg-panel);
+  overflow-x: auto;
+  min-height: 70px;
+}
+
+.wb-group {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 0 8px;
+  border-right: 1px solid var(--ide-border);
+  flex-shrink: 0;
+}
+.wb-group:first-child { padding-left: 2px; }
+.wb-group:last-child { border-right: none; }
+
+.wb-group-tools { display: flex; align-items: center; gap: 4px; flex: 1; }
+
+.wb-group-label {
+  text-align: center;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ide-text-muted);
+  margin-top: 2px;
+}
+
+.wb-col { display: flex; flex-direction: column; gap: 2px; }
+
+.wb-btn-lg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 52px;
+  height: 50px;
+  padding: 4px 7px;
+  border: 1px solid transparent !important;
+  background: transparent;
+  color: var(--ide-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wb-btn-lg:hover:not(:disabled) { background: #dfecf8 !important; border-color: #8ab8e6 !important; }
+[data-theme="dark"] .wb-btn-lg:hover:not(:disabled) { background: #2f3846 !important; border-color: #4f6482 !important; }
+.wb-btn-lg.active { background: #cde2f7 !important; border-color: #005fa3 !important; color: #004578 !important; font-weight: 600; }
+[data-theme="dark"] .wb-btn-lg.active { background: rgba(47, 116, 192, 0.28) !important; border-color: #3b82d6 !important; color: #ffffff !important; }
+.wb-btn-lg.active-sim { background: var(--ide-ok-bg) !important; border-color: var(--ide-ok) !important; color: var(--ide-ok) !important; font-weight: 700; }
+
+.wb-btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent !important;
+  background: transparent;
+  color: var(--ide-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wb-btn-sm:hover:not(:disabled) { background: #dfecf8 !important; border-color: #8ab8e6 !important; }
+[data-theme="dark"] .wb-btn-sm:hover:not(:disabled) { background: #2f3846 !important; border-color: #4f6482 !important; }
+.wb-btn-sm.active { background: #cde2f7 !important; border-color: #005fa3 !important; color: #004578 !important; font-weight: 600; }
+[data-theme="dark"] .wb-btn-sm.active { background: rgba(47, 116, 192, 0.28) !important; border-color: #3b82d6 !important; color: #ffffff !important; }
+.wb-btn-sm:disabled, .wb-btn-lg:disabled { opacity: 0.38; cursor: not-allowed; }
+.wb-btn-sm.wb-danger { color: var(--ide-err); }
+.wb-btn-sm.wb-danger:hover:not(:disabled) { background: var(--ide-err-bg) !important; border-color: var(--ide-err) !important; }
+
+.wb-axis-row { display: flex; gap: 2px; }
+.wb-axis-btn {
+  width: 22px;
+  height: 19px;
+  padding: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: var(--ide-mono);
+  border: 1px solid var(--ide-border) !important;
+  background: var(--ide-bg-surface);
+  color: var(--ide-text-sub);
+  cursor: pointer;
+}
+.wb-axis-btn.ax-x.active { background: #dc2626 !important; color: #fff !important; border-color: #991b1b !important; }
+.wb-axis-btn.ax-y.active { background: #16a34a !important; color: #fff !important; border-color: #166534 !important; }
+.wb-axis-btn.ax-z.active { background: #2563eb !important; color: #fff !important; border-color: #1e40af !important; }
+
+.wb-hint-txt { font-size: 11px; color: var(--ide-text-muted); padding: 0 6px; }
+
+/* GXW3 / ICONICS Workbench Classic Blue Panel Title Bars */
+.studio3d-shell .parts-strip {
+  background: var(--ide-bg-surface) !important;
+  border-right: 1px solid var(--ide-border) !important;
+}
+.studio3d-shell .parts-strip > div:first-child,
+.studio3d-shell .parts-strip > header:first-child {
+  background: #1b6ec2 !important;
+  color: #ffffff !important;
+  padding: 5px 8px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  border-bottom: 1px solid #135496 !important;
+}
+[data-theme="dark"] .studio3d-shell .parts-strip > div:first-child,
+[data-theme="dark"] .studio3d-shell .parts-strip > header:first-child {
+  background: #23476b !important;
+  border-bottom-color: #18324d !important;
+}
+.studio3d-shell .parts-strip > div:first-child *,
+.studio3d-shell .parts-strip > header:first-child * {
+  color: #ffffff !important;
+}
+
+/* Right Inspector Pane */
+.studio3d-shell .inspector-tabs {
+  background: #1b6ec2 !important;
+  padding: 3px 4px 0 !important;
+  border-bottom: 1px solid #135496 !important;
+  gap: 2px !important;
+}
+[data-theme="dark"] .studio3d-shell .inspector-tabs {
+  background: #23476b !important;
+  border-bottom-color: #18324d !important;
+}
+.studio3d-shell .inspector-tab-btn {
+  color: rgba(255, 255, 255, 0.85) !important;
+  border-radius: 2px 2px 0 0 !important;
+  border: 1px solid transparent !important;
+  border-bottom: none !important;
+  padding: 4px 8px !important;
+  font-size: 11px !important;
+}
+.studio3d-shell .inspector-tab-btn:hover { background: rgba(255, 255, 255, 0.14) !important; color: #ffffff !important; }
+.studio3d-shell .inspector-tab-btn.active {
+  background: var(--ide-bg-surface) !important;
+  color: var(--ide-accent) !important;
+  border-color: #135496 !important;
+  font-weight: 700 !important;
+}
+.studio3d-shell .pane-scroll { background: var(--ide-bg-surface) !important; color: var(--ide-text) !important; }
+
+/* Compact Workbench Explorer Rows */
+.studio3d-shell .parts-strip .part-card,
+.studio3d-shell .parts-strip .lib-card,
+.studio3d-shell .parts-strip .asset-custom-card,
+.studio3d-shell .parts-strip [class*="part-item"],
+.studio3d-shell .parts-strip [class*="catalog-item"] {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid var(--ide-border-soft) !important;
+  border-radius: 0 !important;
+  padding: 5px 8px !important;
+  margin: 0 !important;
+  min-height: 0 !important;
+}
+.studio3d-shell .parts-strip .part-card:hover,
+.studio3d-shell .parts-strip .lib-card:hover,
+.studio3d-shell .parts-strip .asset-custom-card:hover,
+.studio3d-shell .parts-strip [class*="part-item"]:hover,
+.studio3d-shell .parts-strip [class*="catalog-item"]:hover {
+  background: var(--ide-accent-soft) !important;
+}
+.studio3d-shell .parts-strip .part-card p,
+.studio3d-shell .parts-strip .lib-card p,
+.studio3d-shell .parts-strip .part-desc,
+.studio3d-shell .parts-strip small {
+  display: none !important;
+}
+
+.studio3d-shell .parts-strip .custom-cat-pill,
+.studio3d-shell .parts-strip button[class*="cat"] {
+  background: var(--ide-bg-bar) !important;
+  color: var(--ide-text-sub) !important;
+  border: 1px solid var(--ide-border) !important;
+  font-size: 10.5px !important;
+  padding: 2px 6px !important;
+}
+.studio3d-shell .parts-strip button[class*="cat"].active,
+.studio3d-shell .parts-strip .custom-cat-pill.active {
+  background: var(--ide-accent) !important;
+  color: #ffffff !important;
+  border-color: var(--ide-accent-hover) !important;
+}
+
+[data-theme="light"] footer,
+[data-theme="light"] .statusbar,
+[data-theme="light"] .status-bar {
+  background: #e1e7ef !important;
+  color: #243242 !important;
+  border-top: 1px solid #bdcad9 !important;
+}
+
+
+/* === Phase 4: GX Works3 Compact Icon Toolbar === */
+.gx-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding: 2px 6px;
+  background: linear-gradient(180deg, #f3f6fa 0%, #e1e8f2 100%);
+  border-bottom: 1px solid #b5c2d3;
+  user-select: none;
+  overflow-x: auto;
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+[data-theme="dark"] .gx-toolbar {
+  background: #23272e;
+  border-bottom-color: #383f4a;
+}
+
+/* GXW3 Dotted Toolbar Grip Handle */
+.gx-grip {
+  width: 6px;
+  height: 24px;
+  margin: 0 3px 0 4px;
+  flex-shrink: 0;
+  background-image: radial-gradient(#8b9bb0 1px, transparent 1px);
+  background-size: 3px 4px;
+  opacity: 0.85;
+}
+.gx-grip:first-child { margin-left: 0; }
+
+[data-theme="dark"] .gx-grip {
+  background-image: radial-gradient(#64748b 1px, transparent 1px);
+}
+
+.gx-sep {
+  width: 1px;
+  height: 22px;
+  background: #c2cedc;
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+[data-theme="dark"] .gx-sep { background: #3b4250; }
+
+/* Slim Icon + Micro Shortcut Button (like GXW3 F5/F6/F7 ladder buttons) */
+.gx-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 28px;
+  height: 30px;
+  padding: 2px 4px;
+  border: 1px solid transparent !important;
+  background: transparent;
+  color: var(--ide-text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.gx-btn:hover:not(:disabled) {
+  background: #d8e9fa !important;
+  border-color: #7eaad8 !important;
+}
+
+[data-theme="dark"] .gx-btn:hover:not(:disabled) {
+  background: #313a47 !important;
+  border-color: #536580 !important;
+}
+
+.gx-btn.active {
+  background: #c3def9 !important;
+  border-color: #005fa3 !important;
+  color: #004578 !important;
+}
+
+[data-theme="dark"] .gx-btn.active {
+  background: rgba(47, 116, 192, 0.34) !important;
+  border-color: #3b82d6 !important;
+  color: #ffffff !important;
+}
+
+.gx-btn.active-sim {
+  background: var(--ide-ok-bg) !important;
+  border-color: var(--ide-ok) !important;
+  color: var(--ide-ok) !important;
+}
+
+.gx-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+
+.gx-btn-danger:hover:not(:disabled) {
+  background: var(--ide-err-bg) !important;
+  border-color: var(--ide-err) !important;
+}
+
+.gx-kbd {
+  font-size: 8.5px;
+  line-height: 1;
+  font-family: var(--ide-mono);
+  color: var(--ide-text-muted);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.gx-btn.active .gx-kbd {
+  color: #004578;
+}
+[data-theme="dark"] .gx-btn.active .gx-kbd {
+  color: #dbeafe;
+}
+
+.gx-txt-btn {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent !important;
+  background: transparent;
+  color: var(--ide-text-sub);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.gx-txt-btn:hover:not(:disabled) {
+  background: #d8e9fa !important;
+  border-color: #7eaad8 !important;
+  color: var(--ide-text);
+}
+.gx-txt-btn.active {
+  background: #c3def9 !important;
+  border-color: #005fa3 !important;
+  color: #004578 !important;
+}
+
+.gx-axis-grp {
+  display: inline-flex;
+  gap: 1px;
+  margin-left: 2px;
+}
+
+.gx-sim-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.gx-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 8px;
+  flex-shrink: 0;
+}
+
+.gx-mode-toggle {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--ide-border) !important;
+  background: var(--ide-bg-surface);
+  color: var(--ide-text-sub);
+  cursor: pointer;
+}
+.gx-mode-toggle:hover {
+  background: var(--ide-bg-hover);
+  color: var(--ide-text);
+}
+
+
+/* === Phase 5: GX Works3 Full MenuBar & Left Navigation Tree === */
+.gx-hide-center-tabs { display: none !important; }
+.gx-ws-shifted { padding-left: var(--gx-nav-w, 0px) !important; box-sizing: border-box !important; }
+
+.gx-menu-host { display: inline-flex; align-items: center; gap: 1px; }
+.gx-mwrap { position: relative; display: inline-flex; align-items: center; }
+
+.gx-mbtn {
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  color: var(--ide-text) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  cursor: pointer;
+}
+.gx-mbtn:hover, .gx-mbtn.open {
+  background: var(--ide-bg-hover) !important;
+  border-color: var(--ide-border) !important;
+}
+
+.gx-mdrop {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  min-width: 215px;
+  background: var(--ide-bg-surface);
+  border: 1px solid var(--ide-border-strong);
+  border-radius: 3px;
+  padding: 3px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 9500;
+}
+.gx-mdrop-right { left: auto; right: 0; }
+
+.gx-mdrop button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 5px 9px;
+  border: none !important;
+  background: transparent;
+  color: var(--ide-text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.gx-mdrop button:hover { background: var(--ide-accent) !important; color: #ffffff !important; }
+.gx-mdrop button:hover kbd { color: rgba(255, 255, 255, 0.85); }
+.gx-mdrop button.danger { color: var(--ide-err); }
+.gx-mdrop button.danger:hover { background: var(--ide-err) !important; color: #ffffff !important; }
+.gx-mdrop kbd { font-family: var(--ide-mono); font-size: 10px; color: var(--ide-text-muted); }
+.gx-msep { height: 1px; background: var(--ide-border-soft); margin: 3px 4px; }
+
+.gx-nav-dock {
+  position: fixed;
+  left: 0;
+  width: 204px;
+  background: var(--ide-bg-surface);
+  border-right: 1px solid var(--ide-border-strong);
+  display: flex;
+  flex-direction: column;
+  z-index: 60;
+  user-select: none;
+}
+.gx-nav-dock.collapsed {
+  width: 26px;
+  background: var(--ide-bg-bar);
+  align-items: center;
+  padding-top: 8px;
+  gap: 10px;
+  cursor: pointer;
+}
+.gx-nav-dock.collapsed:hover { background: var(--ide-bg-hover); }
+.gx-nav-rail-btn { font-size: 13px; font-weight: 700; color: var(--ide-accent); }
+.gx-nav-rail-txt {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ide-text-sub);
+  letter-spacing: 0.04em;
+}
+
+.gx-nav-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 25px;
+  padding: 0 6px 0 9px;
+  background: #1b6ec2;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-bottom: 1px solid #135496;
+  flex-shrink: 0;
+}
+[data-theme="dark"] .gx-nav-title { background: #23476b; border-bottom-color: #18324d; }
+
+.gx-nav-close {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: none !important;
+  background: transparent !important;
+  color: #ffffff !important;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1;
+}
+.gx-nav-close:hover { background: rgba(255, 255, 255, 0.2) !important; }
+
+.gx-nav-filter { padding: 5px 6px; background: var(--ide-bg-bar); border-bottom: 1px solid var(--ide-border-soft); }
+.gx-nav-filter input { width: 100%; height: 23px; padding: 0 7px; font-size: 11px; box-sizing: border-box; }
+
+.gx-nav-tree { flex: 1; overflow-y: auto; padding: 4px 3px; display: flex; flex-direction: column; gap: 1px; }
+
+.gx-tree-root, .gx-tree-folder, .gx-tree-leaf {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent !important;
+  background: transparent;
+  color: var(--ide-text);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gx-tree-root { font-weight: 700; }
+.gx-tree-folder { padding-left: 14px; font-weight: 600; color: var(--ide-text-sub); }
+.gx-tree-leaf { padding-left: 30px; }
+.gx-tree-root:hover, .gx-tree-folder:hover, .gx-tree-leaf:hover { background: var(--ide-bg-hover); }
+.gx-tree-leaf.active {
+  background: #cde2f7 !important;
+  border-color: #6ea8dc !important;
+  color: #004578 !important;
+  font-weight: 600;
+}
+[data-theme="dark"] .gx-tree-leaf.active {
+  background: rgba(47, 116, 192, 0.32) !important;
+  border-color: #3b82d6 !important;
+  color: #ffffff !important;
+}
+
+.gx-twisty { width: 10px; font-size: 10px; color: var(--ide-text-muted); flex-shrink: 0; }
+.gx-ico { font-size: 11px; width: 13px; text-align: center; flex-shrink: 0; }
+.ico-proj { color: #b45309; }
+.ico-folder { color: #0f5ea8; }
+.ico-3d { color: #0284c7; }
+.ico-sim { color: #15803d; }
+.ico-mon { color: #157347; }
+.ico-tag { color: #7c3aed; }
+.ico-ex { color: #475569; }
+.gx-tree-lbl { overflow: hidden; text-overflow: ellipsis; }
+
+.gx-nav-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 8px;
+  background: var(--ide-bg-bar);
+  border-top: 1px solid var(--ide-border);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ide-text-sub);
+}
+.gx-nav-foot-ver { font-family: var(--ide-mono); color: var(--ide-text-muted); font-weight: 500; }
+
+.gx-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.42);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 90px;
+  z-index: 9800;
+}
+.gx-modal {
+  width: 440px;
+  max-width: 92vw;
+  background: var(--ide-bg-surface);
+  border: 1px solid var(--ide-border-strong);
+  border-radius: 4px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28);
+  overflow: hidden;
+}
+.gx-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: #1b6ec2;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+}
+.gx-modal-head button { border: none !important; background: transparent !important; color: #ffffff !important; font-size: 16px; cursor: pointer; line-height: 1; }
+.gx-modal-body { padding: 10px; }
+.gx-find-input { width: 100%; height: 30px; padding: 0 9px; font-size: 12px; box-sizing: border-box; margin-bottom: 8px; }
+.gx-find-list { max-height: 240px; overflow-y: auto; border: 1px solid var(--ide-border-soft); display: flex; flex-direction: column; }
+.gx-find-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none !important;
+  border-bottom: 1px solid var(--ide-border-soft) !important;
+  background: transparent;
+  color: var(--ide-text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.gx-find-row:hover { background: var(--ide-accent-soft); }
+.gx-find-badge { font-size: 9.5px; font-weight: 700; font-family: var(--ide-mono); padding: 1px 5px; border-radius: 2px; }
+.gx-find-badge.part { background: #dbeafe; color: #005a9e; }
+.gx-find-badge.tag { background: #e6f4ea; color: #157347; }
+.gx-find-empty { padding: 14px; text-align: center; font-size: 11.5px; color: var(--ide-text-muted); }
+.gx-help-grid { display: grid; grid-template-columns: 175px 1fr; gap: 6px 12px; font-size: 11.5px; color: var(--ide-text); }
+.gx-toast {
+  position: fixed;
+  right: 14px;
+  bottom: 34px;
+  background: #1b6ec2;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: 3px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.25);
+  z-index: 9900;
+}

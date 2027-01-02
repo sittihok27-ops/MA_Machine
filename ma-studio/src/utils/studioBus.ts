@@ -1,7 +1,12 @@
+export type WorkspaceTabTarget = "monitor" | "studio" | "tags" | "examples";
+
 export type StudioBusEvents = {
-  "ma:navigate-tab": { target: "monitor" | "studio" | "tags" | "examples" };
+  "ma:navigate-tab": { target: WorkspaceTabTarget };
+  "ma:active-tab": { target: WorkspaceTabTarget };
   "ma:sim-mode": { simulate: boolean };
   "ma:plc-run": { run: boolean };
+  "ma:toggle-nav": { open?: boolean };
+  "ma:toggle-toolbar-style": { style?: "compact" | "ribbon" };
 };
 
 export function emitStudioEvent<K extends keyof StudioBusEvents>(

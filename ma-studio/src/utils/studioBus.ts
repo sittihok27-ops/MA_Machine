@@ -7,6 +7,7 @@ export type StudioBusEvents = {
   "ma:plc-run": { run: boolean };
   "ma:toggle-nav": { open?: boolean };
   "ma:toggle-toolbar-style": { style?: "compact" | "ribbon" };
+  "ma:toggle-limits": { open?: boolean };
 };
 
 export function emitStudioEvent<K extends keyof StudioBusEvents>(

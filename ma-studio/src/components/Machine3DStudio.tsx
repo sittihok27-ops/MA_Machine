@@ -38,6 +38,7 @@ import {
 } from "../studio3d/logic";
 import { emitStudioEvent, onStudioEvent } from "../utils/studioBus";
 import { StudioRibbon } from "./StudioRibbon";
+import { LimitSwitchPanel } from "./LimitSwitchPanel";
 
 export type { SceneObjectItem };
 
@@ -4755,6 +4756,21 @@ const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
           )}
         </div>
       )}
-</div>
+
+      <LimitSwitchPanel
+        apiBase={apiBase}
+        projectName={projectName}
+        lang={lang}
+        studioMode={studioMode}
+        simPlaying={simPlaying}
+        objects={objects}
+        selectedId={selectedId}
+        tags={tags}
+        getMeshMap={cadGetMeshMap}
+        sceneRef={cadSceneRef}
+        onUpdateObjects={cadUpdateObjs}
+        onLog={onLog}
+      />
+    </div>
   );
 }

@@ -201,6 +201,11 @@ const IcTag = () => (
     <circle cx="7" cy="7" r="1.5" fill="#0f5ea8" />
   </svg>
 );
+const IcLimit = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="2">
+    <path d="M4 19h16M7 19V8l10-3v3M14 13l3 3-3 3" /><circle cx="7" cy="8" r="2" fill="#dc2626" stroke="#991b1b" />
+  </svg>
+);
 const IcMonitor = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#15803d" strokeWidth="2">
     <rect x="2" y="3" width="20" height="14" rx="1" /><path d="M8 21h8M12 17v4" /><path d="M6 12l3-3 3 2 5-5" />
@@ -530,6 +535,9 @@ export function StudioRibbon() {
         <button type="button" className="gx-btn" onClick={() => emitStudioEvent("ma:navigate-tab", { target: "monitor" })} title={t("ดู Watch Table (Monitor)", "Open Live Monitor")}>
           <IcMonitor /><span className="gx-kbd">Mon</span>
         </button>
+        <button type="button" className="gx-btn" onClick={() => emitStudioEvent("ma:toggle-limits", {})} title={t("ลิมิตสวิตช์และโฮมมิ่ง (Limit Switches & Homing)", "Limit Switches & Homing")}>
+          <IcLimit /><span className="gx-kbd">Lim</span>
+        </button>
 
         {/* Right Side: Compact Status + Expand to Workbench Ribbon */}
         <div className="gx-right">
@@ -677,6 +685,7 @@ export function StudioRibbon() {
               <div className="wb-group-tools">
                 <button type="button" className="wb-btn-lg" onClick={() => emitStudioEvent("ma:navigate-tab", { target: "tags" })}><IcTag /><span>Tag Config</span></button>
                 <button type="button" className="wb-btn-lg" onClick={() => emitStudioEvent("ma:navigate-tab", { target: "monitor" })}><IcMonitor /><span>Monitor</span></button>
+                <button type="button" className="wb-btn-lg" onClick={() => emitStudioEvent("ma:toggle-limits", {})}><IcLimit /><span>Limits</span></button>
               </div>
               <div className="wb-group-label">PLC</div>
             </div>

@@ -322,6 +322,10 @@ export function GxMenuExtras() {
             <button type="button" onClick={() => runAction(() => emitStudioEvent("ma:navigate-tab", { target: "tags" }))}>
               <span>Tag Config (Global Labels)</span><kbd>Tag</kbd>
             </button>
+            <div className="gx-msep" />
+            <button type="button" onClick={() => runAction(() => { emitStudioEvent("ma:navigate-tab", { target: "studio" }); window.setTimeout(() => emitStudioEvent("ma:toggle-limits", { open: true }), 50); })}>
+              <span>Limit Switches &amp; Homing...</span><kbd>Lim</kbd>
+            </button>
           </div>
         )}
       </div>
@@ -342,6 +346,10 @@ export function GxMenuExtras() {
             </button>
             <button type="button" onClick={() => runAction(() => emitStudioEvent("ma:toggle-toolbar-style", { style: "ribbon" }))}>
               <span>Toolbar: Workbench Ribbon</span><kbd>Full</kbd>
+            </button>
+            <div className="gx-msep" />
+            <button type="button" onClick={() => runAction(() => emitStudioEvent("ma:toggle-limits", {}))}>
+              <span>Limit Switches &amp; Homing</span><kbd>Lim</kbd>
             </button>
           </div>
         )}

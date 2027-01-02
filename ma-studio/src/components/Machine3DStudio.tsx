@@ -1,12 +1,4 @@
-import {
-  type FormEvent,
-  type PointerEvent as ReactPointerEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
@@ -376,6 +368,944 @@ export default function Machine3DStudio({
   /* v2.1 Custom User Parts Library (#23, #24...) */
   const [customParts, setCustomParts] = useState<CustomPartItem[]>([]);
   const [customCategories, setCustomCategories] = useState<CustomCategoryItem[]>([]);
+
+  // === v2.7 CAD Controls: SolidWorks Pan/Orbit, Crossing Marquee, Direct Pick, Group/Ungroup, Context Menu ===
+  const cadObjs = history.present;
+  type CadObj = (typeof cadObjs)[number];
+  const cadT = (th: string, en: string) => (lang === "th" ? th : en);
+  const [cadSelectedIds, setCadSelectedIds] = useState<string[]>([]);
+  const [cadMarquee, setCadMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [cadCtxMenu, setCadCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const cadClipboardRef = useRef<CadObj[]>([]);
+  const cadCamRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const cadSceneRef = useRef<THREE.Scene | null>(null);
+  const cadRenRef = useRef<THREE.WebGLRenderer | null>(null);
+  const cadOrbitRef = useRef<{ target: THREE.Vector3; update: () => void } | null>(null);
+  const cadGizmoRef = useRef<{ dragging?: boolean } | null>(null);
+  const cadPanOffsetRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+  const cadUpdateCamRef = useRef<(() => void) | null>(null);
+  const cadMeshMapRef = useRef<unknown>(null);
+  
+  const cadBoxHelpersRef = useRef<THREE.BoxHelper[]>([]);
+  const cadSelectedIdsRef = useRef<string[]>([]);
+  const cadSelectedIdRef = useRef<string | null>(null);
+  const cadRightClickLockRef = useRef<{ active: boolean; until: number; selId: string | null; ids: string[] }>({ active: false, until: 0, selId: null, ids: [] });
+  const cadObjectsRef = useRef<CadObj[]>([]);
+  const cadIsEditRef = useRef<boolean>(true);
+  const cadLastPrimaryRef = useRef<{ id: string | null; pos: THREE.Vector3 }>({ id: null, pos: new THREE.Vector3() });
+
+  const cadObjsVerRef = useRef<number>(0);
+  const cadAnimLastVerRef = useRef<number>(-1);
+  const cadGroupSnapRef = useRef<{
+    idsKey: string;
+    primaryId: string | null;
+    map: Map<string, { x: number; y: number; z: number; rotY: number }>;
+  }>({ idsKey: "", primaryId: null, map: new Map() });
+  const cadIgnoreNextSyncRef = useRef<boolean>(false);
+const cadUpdateObjs = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
+    setHistory((h) => ({
+      ...h,
+      past: [...h.past.slice(-30), h.present],
+      present: fn(h.present),
+      future: [],
+    }));
+  }, []);
+  const cadUpdatePresentInPlace = useCallback((fn: (prev: CadObj[]) => CadObj[]) => {
+    setHistory((h) => ({
+      ...h,
+      present: fn(h.present),
+    }));
+  }, []);
+
+  const cadGetRotY = (o: CadObj): number => {
+    const r = o as unknown as Record<string, unknown>;
+    return Number(r.rotationY ?? r.rotY ?? 0) || 0;
+  };
+
+  const cadWithRotY = (o: CadObj, nextRot: number): CadObj => {
+    const r = o as unknown as Record<string, unknown>;
+    return ("rotY" in r && !("rotationY" in r)
+      ? { ...o, rotY: nextRot }
+      : { ...o, rotationY: nextRot }) as unknown as CadObj;
+  };
+
+
+  const cadGetPos = (o: CadObj) => {
+    const r = o as unknown as Record<string, unknown>;
+    if (Array.isArray(r.position)) {
+      return { x: Number(r.position[0]) || 0, y: Number(r.position[1]) || 0, z: Number(r.position[2]) || 0 };
+    }
+    if (r.position && typeof r.position === "object") {
+      const p = r.position as Record<string, unknown>;
+      return { x: Number(p.x) || 0, y: Number(p.y) || 0, z: Number(p.z) || 0 };
+    }
+    if (Array.isArray(r.pos)) {
+      return { x: Number(r.pos[0]) || 0, y: Number(r.pos[1]) || 0, z: Number(r.pos[2]) || 0 };
+    }
+    if (r.pos && typeof r.pos === "object") {
+      const p = r.pos as Record<string, unknown>;
+      return { x: Number(p.x) || 0, y: Number(p.y) || 0, z: Number(p.z) || 0 };
+    }
+    if ("posX" in r) {
+      return { x: Number(r.posX) || 0, y: Number(r.posY) || 0, z: Number(r.posZ) || 0 };
+    }
+    return { x: Number(r.x) || 0, y: Number(r.y) || 0, z: Number(r.z) || 0 };
+  };
+
+  const cadWithPos = (o: CadObj, x: number, y: number, z: number): CadObj => {
+    const r = o as unknown as Record<string, unknown>;
+    if (Array.isArray(r.position)) return { ...o, position: [x, y, z] } as unknown as CadObj;
+    if (r.position && typeof r.position === "object") return { ...o, position: { x, y, z } } as unknown as CadObj;
+    if (Array.isArray(r.pos)) return { ...o, pos: [x, y, z] } as unknown as CadObj;
+    if (r.pos && typeof r.pos === "object") return { ...o, pos: { x, y, z } } as unknown as CadObj;
+    if ("posX" in r) return { ...o, posX: x, posY: y, posZ: z } as unknown as CadObj;
+    return { ...o, x, y, z } as unknown as CadObj;
+  };
+
+  const cadGetName = (o: CadObj): string => {
+    const r = o as unknown as Record<string, unknown>;
+    return String(r.name ?? r.label ?? r.id ?? "");
+  };
+
+  const cadWithName = (o: CadObj, nextName: string): CadObj => {
+    const r = o as unknown as Record<string, unknown>;
+    return ("label" in r && !("name" in r)
+      ? { ...o, label: nextName }
+      : { ...o, name: nextName }) as unknown as CadObj;
+  };
+
+  const cadGetBehaviors = (o: CadObj): Array<{ id?: string; type?: string; toolKind?: string }> => {
+    const r = o as unknown as Record<string, unknown>;
+    const raw = Array.isArray(r.behaviors) ? r.behaviors : Array.isArray(r.blocks) ? r.blocks : [];
+    return raw as Array<{ id?: string; type?: string; toolKind?: string }>;
+  };
+
+  const cadWithBehaviors = (o: CadObj, list: unknown[]): CadObj => {
+    const r = o as unknown as Record<string, unknown>;
+    return ("blocks" in r && !("behaviors" in r)
+      ? { ...o, blocks: list }
+      : { ...o, behaviors: list }) as unknown as CadObj;
+  };
+
+  const cadGetMeshMap = useCallback((): Map<string, THREE.Object3D> => {
+    const out = new Map<string, THREE.Object3D>();
+    const known = new Set(cadObjectsRef.current.map((o: CadObj) => o.id));
+    const raw = cadMeshMapRef.current;
+    if (raw && typeof raw === "object") {
+      const entries: Array<[string, unknown]> =
+        raw instanceof Map
+          ? Array.from(raw.entries())
+          : Object.entries(raw as Record<string, unknown>);
+      for (const [id, val] of entries) {
+        if (known.size > 0 && !known.has(id)) continue;
+        if (!val || typeof val !== "object") continue;
+        const v = val as Record<string, unknown>;
+        const obj = (v.isObject3D ? val : v.group || v.mesh || v.root || v.object3D || v.obj) as
+          | THREE.Object3D
+          | undefined;
+        if (obj && obj.isObject3D) out.set(id, obj);
+      }
+    }
+    if (out.size < known.size && cadSceneRef.current) {
+      cadSceneRef.current.traverse((child) => {
+        if (child.name && known.has(child.name) && !out.has(child.name)) {
+          out.set(child.name, child);
+          return;
+        }
+        const ud = child.userData as Record<string, unknown> | undefined;
+        if (ud && typeof ud === "object") {
+          for (const val of Object.values(ud)) {
+            if (typeof val === "string" && known.has(val) && !out.has(val)) {
+              out.set(val, child);
+              return;
+            }
+          }
+        }
+      });
+    }
+    return out;
+  }, []);
+
+  const cadSelectedObj = cadObjs.find((o: CadObj) => o.id === selectedId) || null;
+  const isSelectedLaser = Boolean(
+    cadSelectedObj &&
+      ((cadSelectedObj as unknown as Record<string, unknown>).type === "laser_head" ||
+        (cadSelectedObj as unknown as Record<string, unknown>).partType === "laser_head" ||
+        cadGetBehaviors(cadSelectedObj).some((b) => b.type === "tool" && b.toolKind === "laser"))
+  );
+  const cadHasGroupSelected = cadObjs.some(
+    (o: CadObj) => cadSelectedIds.includes(o.id) && Boolean((o as unknown as { groupId?: string }).groupId)
+  );
+
+  useEffect(() => {
+    cadSelectedIdsRef.current = cadSelectedIds;
+  }, [cadSelectedIds]);
+  useEffect(() => {
+    cadSelectedIdRef.current = selectedId;
+  }, [selectedId]);
+  useEffect(() => {
+    cadObjectsRef.current = cadObjs;
+  }, [cadObjs]);
+
+  // v2.7.4 State-driven Group / Multi-Select Move & Rotate sync
+  useLayoutEffect(() => {
+    cadObjsVerRef.current += 1;
+    const pid = selectedId;
+    const ids = cadSelectedIds;
+    const idsKey = [...ids].sort().join("|");
+
+    const makeSnap = (list: CadObj[]) => {
+      const m = new Map<string, { x: number; y: number; z: number; rotY: number }>();
+      for (const o of list) {
+        if (!ids.includes(o.id)) continue;
+        const p = cadGetPos(o);
+        m.set(o.id, { x: p.x, y: p.y, z: p.z, rotY: cadGetRotY(o) });
+      }
+      return m;
+    };
+
+    if (!pid || ids.length <= 1 || !ids.includes(pid)) {
+      cadGroupSnapRef.current = { idsKey, primaryId: pid, map: makeSnap(cadObjs) };
+      cadIgnoreNextSyncRef.current = false;
+      return;
+    }
+
+    const prev = cadGroupSnapRef.current;
+    if (cadIgnoreNextSyncRef.current || prev.primaryId !== pid || prev.idsKey !== idsKey) {
+      cadIgnoreNextSyncRef.current = false;
+      cadGroupSnapRef.current = { idsKey, primaryId: pid, map: makeSnap(cadObjs) };
+      return;
+    }
+
+    const curPrim = cadObjs.find((o: CadObj) => o.id === pid);
+    const prevPrim = prev.map.get(pid);
+    if (!curPrim || !prevPrim) {
+      cadGroupSnapRef.current = { idsKey, primaryId: pid, map: makeSnap(cadObjs) };
+      return;
+    }
+
+    const cp = cadGetPos(curPrim);
+    const cRot = cadGetRotY(curPrim);
+    const dx = cp.x - prevPrim.x;
+    const dy = cp.y - prevPrim.y;
+    const dz = cp.z - prevPrim.z;
+    const dRot = cRot - prevPrim.rotY;
+
+    const movedPos = Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-5;
+    const movedRot = Math.abs(dRot) > 1e-5;
+    if (!movedPos && !movedRot) {
+      cadGroupSnapRef.current = { idsKey, primaryId: pid, map: makeSnap(cadObjs) };
+      return;
+    }
+
+    const mm = cadGetMeshMap();
+    const isNestedUnderSel = (id: string): boolean => {
+      const mesh = mm.get(id);
+      if (!mesh) return false;
+      let cur = mesh.parent;
+      while (cur) {
+        for (const sid of ids) {
+          if (sid !== id && mm.get(sid) === cur) return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const toMove = new Set<string>();
+    for (const oid of ids) {
+      if (oid === pid || isNestedUnderSel(oid)) continue;
+      const oCur = cadObjs.find((o: CadObj) => o.id === oid);
+      const oPrev = prev.map.get(oid);
+      if (!oCur || !oPrev) continue;
+      const op = cadGetPos(oCur);
+      const oRot = cadGetRotY(oCur);
+      const alreadyMoved =
+        Math.abs(op.x - oPrev.x) + Math.abs(op.y - oPrev.y) + Math.abs(op.z - oPrev.z) > 1e-5 ||
+        Math.abs(oRot - oPrev.rotY) > 1e-5;
+      if (!alreadyMoved) toMove.add(oid);
+    }
+
+    if (toMove.size === 0) {
+      cadGroupSnapRef.current = { idsKey, primaryId: pid, map: makeSnap(cadObjs) };
+      return;
+    }
+
+    const rad = true ? (dRot * Math.PI) / 180 : dRot;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+
+    cadIgnoreNextSyncRef.current = true;
+    cadUpdatePresentInPlace((list: CadObj[]) => {
+      const nextList = list.map((o: CadObj) => {
+        if (!toMove.has(o.id)) return o;
+        const op = cadGetPos(o);
+        let nx = op.x;
+        let ny = op.y + dy;
+        let nz = op.z;
+        if (movedRot) {
+          const rx = op.x - prevPrim.x;
+          const rz = op.z - prevPrim.z;
+          nx = prevPrim.x + rx * cosR + rz * sinR + dx;
+          nz = prevPrim.z - rx * sinR + rz * cosR + dz;
+        } else {
+          nx = op.x + dx;
+          nz = op.z + dz;
+        }
+        let nextObj = cadWithPos(o, +nx.toFixed(3), +ny.toFixed(3), +nz.toFixed(3));
+        if (movedRot) {
+          nextObj = cadWithRotY(nextObj, +(cadGetRotY(o) + dRot).toFixed(2));
+        }
+        return nextObj;
+      });
+      cadGroupSnapRef.current = { idsKey, primaryId: pid, map: makeSnap(nextList) };
+      return nextList;
+    });
+  }, [cadObjs, selectedId, cadSelectedIds, cadGetMeshMap, cadUpdatePresentInPlace]);
+
+  useEffect(() => {
+    cadIsEditRef.current = studioMode === "edit";
+  }, [studioMode]);
+
+  // Auto-expand group when selecting any grouped object
+  useLayoutEffect(() => {
+    if (!selectedId) {
+      const __lock = cadRightClickLockRef.current;
+      if (
+        (__lock.active || performance.now() < __lock.until) &&
+        __lock.selId &&
+        cadObjs.some((o: CadObj) => o.id === __lock.selId)
+      ) {
+        setSelectedId(__lock.selId);
+        setCadSelectedIds(__lock.ids);
+        return;
+      }
+      setCadSelectedIds([]);
+      return;
+    }
+    const obj = cadObjs.find((o: CadObj) => o.id === selectedId);
+    const gid = (obj as unknown as { groupId?: string } | undefined)?.groupId;
+    if (gid) {
+      const grp = cadObjs
+        .filter((o: CadObj) => (o as unknown as { groupId?: string }).groupId === gid)
+        .map((o: CadObj) => o.id);
+      setCadSelectedIds(grp);
+    } else {
+      setCadSelectedIds((prev) => (prev.includes(selectedId) && prev.length > 1 ? prev : [selectedId]));
+    }
+  }, [selectedId]);
+
+  // Hide Laser tab if selected object is not configured as a laser
+  useEffect(() => {
+    if (inspectorTab === "laser" && !isSelectedLaser) {
+      setInspectorTab("object");
+    }
+  }, [inspectorTab, isSelectedLaser]);
+
+  // Highlight outlines for multi-selected (cyan) or grouped (amber) objects
+  useEffect(() => {
+    const sc = cadSceneRef.current;
+    if (!sc) return;
+    for (const h of cadBoxHelpersRef.current) {
+      sc.remove(h);
+      h.dispose();
+    }
+    cadBoxHelpersRef.current = [];
+    if (cadSelectedIds.length <= 1) return;
+    const mm = cadGetMeshMap();
+    for (const id of cadSelectedIds) {
+      const mesh = mm.get(id);
+      if (!mesh) continue;
+      const item = cadObjs.find((o: CadObj) => o.id === id);
+      const isGrp = Boolean((item as unknown as { groupId?: string } | undefined)?.groupId);
+      const helper = new THREE.BoxHelper(mesh, isGrp ? 0xf59e0b : 0x38bdf8);
+      sc.add(helper);
+      cadBoxHelpersRef.current.push(helper);
+    }
+    return () => {
+      for (const h of cadBoxHelpersRef.current) {
+        sc.remove(h);
+        h.dispose();
+      }
+      cadBoxHelpersRef.current = [];
+    };
+  }, [cadSelectedIds, cadObjs, cadGetMeshMap]);
+
+  const cadGetActiveIds = useCallback((): string[] => {
+    if (cadSelectedIdsRef.current.length > 0) return cadSelectedIdsRef.current;
+    return cadSelectedIdRef.current ? [cadSelectedIdRef.current] : [];
+  }, []);
+
+  const cadFocusSelected = useCallback(() => {
+    const cam = cadCamRef.current;
+    if (!cam) return;
+    const mm = cadGetMeshMap();
+    const ids = cadGetActiveIds();
+    const box = new THREE.Box3();
+    for (const id of ids) {
+      const m = mm.get(id);
+      if (m) box.expandByObject(m);
+    }
+    const center = new THREE.Vector3(0, 0.5, 0);
+    if (!box.isEmpty()) box.getCenter(center);
+    if (cadOrbitRef.current) {
+      const delta = center.clone().sub(cadOrbitRef.current.target);
+      cadOrbitRef.current.target.copy(center);
+      cam.position.add(delta);
+      cadOrbitRef.current.update();
+    } else {
+      cadPanOffsetRef.current.copy(center);
+      cadUpdateCamRef.current?.();
+    }
+  }, [cadGetActiveIds, cadGetMeshMap]);
+
+  const cadResetCamera = useCallback(() => {
+    const cam = cadCamRef.current;
+    if (cadOrbitRef.current && cam) {
+      cadOrbitRef.current.target.set(0, 0.5, 0);
+      cam.position.set(5, 4.5, 6);
+      cadOrbitRef.current.update();
+    } else {
+      cadPanOffsetRef.current.set(0, 0, 0);
+      cadUpdateCamRef.current?.();
+    }
+  }, []);
+
+  const cadCopy = useCallback(() => {
+    const ids = cadGetActiveIds();
+    if (ids.length === 0) return;
+    cadClipboardRef.current = cadObjectsRef.current
+      .filter((o: CadObj) => ids.includes(o.id))
+      .map((o: CadObj) => JSON.parse(JSON.stringify(o)) as CadObj);
+  }, [cadGetActiveIds]);
+
+  const cadDeleteIds = useCallback((ids: string[]) => {
+    cadRightClickLockRef.current = { active: false, until: 0, selId: null, ids: [] };
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    cadUpdateObjs((prev: CadObj[]) => prev.filter((o: CadObj) => !idSet.has(o.id)));
+    setSelectedId(null);
+    setCadSelectedIds([]);
+  }, [cadUpdateObjs]);
+
+  const cadCut = useCallback(() => {
+    const ids = cadGetActiveIds();
+    if (ids.length === 0) return;
+    cadCopy();
+    cadDeleteIds(ids);
+  }, [cadGetActiveIds, cadCopy, cadDeleteIds]);
+
+  const cadPasteItems = useCallback((srcItems: CadObj[]) => {
+    if (srcItems.length === 0) return;
+    const ts = Date.now().toString(36);
+    const grpRemap = new Map<string, string>();
+    const clones = srcItems.map((raw, idx) => {
+      const o = JSON.parse(JSON.stringify(raw)) as CadObj;
+      const p = cadGetPos(o);
+      let newGrp = (o as unknown as { groupId?: string }).groupId;
+      if (newGrp) {
+        if (!grpRemap.has(newGrp)) grpRemap.set(newGrp, `grp_${ts}_${idx}`);
+        newGrp = grpRemap.get(newGrp);
+      }
+      const moved = cadWithPos(o, +(p.x + 0.5).toFixed(3), p.y, +(p.z + 0.5).toFixed(3));
+      const named = cadWithName(moved, `${cadGetName(o)} (Copy)`);
+      return {
+        ...named,
+        id: `${o.id}_c_${ts}_${idx}`,
+        groupId: newGrp,
+      } as unknown as CadObj;
+    });
+    cadUpdateObjs((prev: CadObj[]) => [...prev, ...clones]);
+    const newIds = clones.map((c) => c.id);
+    setSelectedId(newIds[0] || null);
+    setCadSelectedIds(newIds);
+  }, [cadUpdateObjs]);
+
+  const cadPaste = useCallback(() => {
+    cadPasteItems(cadClipboardRef.current);
+  }, [cadPasteItems]);
+
+  const cadDuplicate = useCallback(() => {
+    const ids = cadGetActiveIds();
+    if (ids.length === 0) return;
+    cadPasteItems(cadObjectsRef.current.filter((o: CadObj) => ids.includes(o.id)));
+  }, [cadGetActiveIds, cadPasteItems]);
+
+  const cadRenameSelected = useCallback(() => {
+    const id = cadSelectedIdRef.current;
+    if (!id) return;
+    const obj = cadObjectsRef.current.find((o: CadObj) => o.id === id);
+    if (!obj) return;
+    const nextName = window.prompt(cadT("ตั้งชื่อชิ้นส่วนใหม่:", "Rename part:"), cadGetName(obj));
+    if (!nextName || !nextName.trim()) return;
+    cadUpdateObjs((prev: CadObj[]) => prev.map((o: CadObj) => (o.id === id ? cadWithName(o, nextName.trim()) : o)));
+  }, [cadUpdateObjs]);
+
+  const cadGroupSelected = useCallback(() => {
+    const ids = cadGetActiveIds();
+    if (ids.length < 2) return;
+    const gid = `grp_${Date.now().toString(36)}`;
+    const idSet = new Set(ids);
+    cadUpdateObjs((prev: CadObj[]) =>
+      prev.map((o: CadObj) => (idSet.has(o.id) ? ({ ...o, groupId: gid } as unknown as CadObj) : o))
+    );
+    setCadSelectedIds(ids);
+  }, [cadGetActiveIds, cadUpdateObjs]);
+
+  const cadUngroupSelected = useCallback(() => {
+    const ids = cadGetActiveIds();
+    if (ids.length === 0) return;
+    const gids = new Set(
+      cadObjectsRef.current
+        .filter((o: CadObj) => ids.includes(o.id) && (o as unknown as { groupId?: string }).groupId)
+        .map((o: CadObj) => (o as unknown as { groupId?: string }).groupId!)
+    );
+    if (gids.size === 0) return;
+    cadUpdateObjs((prev: CadObj[]) =>
+      prev.map((o: CadObj) => {
+        const g = (o as unknown as { groupId?: string }).groupId;
+        return g && gids.has(g) ? ({ ...o, groupId: undefined } as unknown as CadObj) : o;
+      })
+    );
+  }, [cadGetActiveIds, cadUpdateObjs]);
+
+  const cadToggleLaserTool = useCallback(() => {
+    const id = cadSelectedIdRef.current;
+    if (!id) return;
+    let turnedOn = false;
+    cadUpdateObjs((prev: CadObj[]) =>
+      prev.map((o: CadObj) => {
+        if (o.id !== id) return o;
+        const list = [...cadGetBehaviors(o)];
+        const hasLas = list.some((b) => b.type === "tool" && b.toolKind === "laser");
+        if (hasLas) {
+          return cadWithBehaviors(
+            o,
+            list.filter((b) => !(b.type === "tool" && b.toolKind === "laser"))
+          );
+        }
+        turnedOn = true;
+        return cadWithBehaviors(o, [...list, { id: `blk_${Date.now().toString(36)}`, type: "tool", enabled: true, toolKind: "laser" }]);
+      })
+    );
+    if (turnedOn) setInspectorTab("laser");
+  }, [cadUpdateObjs]);
+
+  // Viewport events: SolidWorks Rotate (Middle/Right) + Pan (Ctrl+Middle / Shift+Right / Alt+Left) + Crossing Marquee + Context Menu
+  useEffect(() => {
+    const attachTimer = window.setInterval(() => {
+      const dom = cadRenRef.current?.domElement;
+      if (!dom) return;
+      window.clearInterval(attachTimer);
+
+      let panActive = false;
+      let panLastX = 0;
+      let panLastY = 0;
+      let rDownX = 0;
+      let rDownY = 0;
+      let rTracking = false;
+      let mqActive = false;
+      let mqStartX = 0;
+      let mqStartY = 0;
+      let mqAdditive = false;
+      let gizmoUsed = false;
+
+      const makeRay = (clientX: number, clientY: number) => {
+        const cam = cadCamRef.current;
+        if (!cam) return null;
+        const rect = dom.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1
+        );
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(ndc, cam);
+        return ray;
+      };
+
+      const pickObjIdAt = (clientX: number, clientY: number): string | null => {
+        const mm = cadGetMeshMap();
+        const ray = makeRay(clientX, clientY);
+        if (!ray) return null;
+        if (mm.size > 0) {
+          const roots = Array.from(mm.values()).filter((m) => m.visible !== false);
+          const hits = ray.intersectObjects(roots, true);
+          if (hits.length > 0) {
+            const rev = new Map<THREE.Object3D, string>();
+            for (const [id, grp] of mm.entries()) rev.set(grp, id);
+            let cur: THREE.Object3D | null = hits[0].object;
+            while (cur) {
+              const hitId = rev.get(cur);
+              if (hitId) return hitId;
+              cur = cur.parent;
+            }
+          }
+        }
+        // Fallback: raycast full scene and match userData/name against known IDs
+        const sc = cadSceneRef.current;
+        if (!sc) return null;
+        const known = new Set(cadObjectsRef.current.map((o: CadObj) => o.id));
+        const hits = ray.intersectObjects(sc.children, true);
+        for (const h of hits) {
+          let cur: THREE.Object3D | null = h.object;
+          while (cur) {
+            if (cur.name && known.has(cur.name)) return cur.name;
+            const ud = cur.userData as Record<string, unknown> | undefined;
+            if (ud && typeof ud === "object") {
+              for (const val of Object.values(ud)) {
+                if (typeof val === "string" && known.has(val)) return val;
+              }
+            }
+            cur = cur.parent;
+          }
+        }
+        return null;
+      };
+
+      const hitsGizmoAt = (clientX: number, clientY: number): boolean => {
+        if (cadGizmoRef.current?.dragging) return true;
+        const sc = cadSceneRef.current;
+        const ray = makeRay(clientX, clientY);
+        if (!sc || !ray) return false;
+        const hits = ray.intersectObjects(sc.children, true);
+        for (const h of hits) {
+          let cur: THREE.Object3D | null = h.object;
+          while (cur) {
+            const c = cur as unknown as Record<string, unknown>;
+            const nm = (cur.name || "").toLowerCase();
+            if (c.isTransformControls || c.isTransformControlsGizmo || nm.includes("transformcontrols") || nm.includes("gizmo")) {
+              return true;
+            }
+            cur = cur.parent;
+          }
+        }
+        return false;
+      };
+
+      const expandWithGroups = (ids: Iterable<string>): string[] => {
+        const out = new Set<string>(ids);
+        const gids = new Set(
+          cadObjectsRef.current
+            .filter((o: CadObj) => out.has(o.id) && (o as unknown as { groupId?: string }).groupId)
+            .map((o: CadObj) => (o as unknown as { groupId?: string }).groupId!)
+        );
+        for (const o of cadObjectsRef.current) {
+          const g = (o as unknown as { groupId?: string }).groupId;
+          if (g && gids.has(g)) out.add(o.id);
+        }
+        return Array.from(out);
+      };
+
+      const onWinPointerDown = (e: PointerEvent) => {
+        const tgt = e.target as HTMLElement | null;
+        if (tgt && tgt.closest(".cad-ctx-menu")) return;
+        setCadCtxMenu(null);
+      };
+
+      const onPointerDown = (e: PointerEvent) => {
+        setCadCtxMenu(null);
+        gizmoUsed = false;
+
+        // SolidWorks Pan: Ctrl+Middle OR Shift+Middle OR Shift+Right OR Alt+Left
+        const wantPan =
+          (e.button === 1 && (e.ctrlKey || e.shiftKey)) ||
+          (e.button === 2 && (e.shiftKey || e.ctrlKey)) ||
+          (e.button === 0 && e.altKey);
+        if (wantPan) {
+          if (e.button === 2) {
+            cadRightClickLockRef.current = {
+              active: true,
+              until: performance.now() + 1000,
+              selId: cadSelectedIdRef.current,
+              ids: [...cadSelectedIdsRef.current],
+            };
+          }
+          panActive = true;
+          panLastX = e.clientX;
+          panLastY = e.clientY;
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+
+        if (e.button === 1) {
+          e.preventDefault();
+          return;
+        }
+
+        if (e.button === 2) {
+          rTracking = true;
+          rDownX = e.clientX;
+          rDownY = e.clientY;
+          cadRightClickLockRef.current = {
+            active: true,
+            until: performance.now() + 1000,
+            selId: cadSelectedIdRef.current,
+            ids: [...cadSelectedIdsRef.current],
+          };
+          return;
+        }
+
+        // Left-click / drag in Edit mode
+        if (e.button === 0 && cadIsEditRef.current) {
+          cadRightClickLockRef.current = { active: false, until: 0, selId: null, ids: [] };
+          if (hitsGizmoAt(e.clientX, e.clientY)) {
+            gizmoUsed = true;
+            return;
+          }
+          const hitId = pickObjIdAt(e.clientX, e.clientY);
+          if (hitId) {
+            if (e.shiftKey || e.ctrlKey) {
+              e.stopPropagation();
+              const cur = cadSelectedIdsRef.current;
+              const next = cur.includes(hitId)
+                ? cur.filter((x) => x !== hitId)
+                : expandWithGroups([...cur, hitId]);
+              setCadSelectedIds(next);
+              setSelectedId(next[next.length - 1] || null);
+            } else if (cadSelectedIdsRef.current.includes(hitId) && cadSelectedIdsRef.current.length > 1) {
+              setSelectedId(hitId);
+            } else {
+              const next = expandWithGroups([hitId]);
+              setCadSelectedIds(next);
+              setSelectedId(hitId);
+            }
+            return;
+          }
+          // Left-drag on empty space => Marquee Box Select
+          mqActive = true;
+          mqStartX = e.clientX;
+          mqStartY = e.clientY;
+          mqAdditive = e.shiftKey || e.ctrlKey;
+          if (!cadOrbitRef.current) {
+            e.stopPropagation();
+          }
+        }
+      };
+
+      const onPointerMove = (e: PointerEvent) => {
+        if (cadGizmoRef.current?.dragging) gizmoUsed = true;
+        if (panActive && cadCamRef.current) {
+          const dx = e.clientX - panLastX;
+          const dy = e.clientY - panLastY;
+          panLastX = e.clientX;
+          panLastY = e.clientY;
+          const cam = cadCamRef.current;
+          cam.updateMatrixWorld();
+          const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+          const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+          if (cadOrbitRef.current) {
+            const dist = Math.max(1.2, cam.position.distanceTo(cadOrbitRef.current.target));
+            const spd = dist * 0.0018;
+            const move = new THREE.Vector3()
+              .addScaledVector(right, -dx * spd)
+              .addScaledVector(up, dy * spd);
+            cam.position.add(move);
+            cadOrbitRef.current.target.add(move);
+            cadOrbitRef.current.update();
+          } else {
+            const dist = Math.max(1.5, cam.position.distanceTo(cadPanOffsetRef.current));
+            const spd = dist * 0.0018;
+            const delta = new THREE.Vector3()
+              .addScaledVector(right, -dx * spd)
+              .addScaledVector(up, dy * spd);
+            cadPanOffsetRef.current.add(delta);
+            if (cadUpdateCamRef.current) cadUpdateCamRef.current();
+            else cam.position.add(delta);
+          }
+          return;
+        }
+        if (mqActive) {
+          if (cadGizmoRef.current?.dragging) {
+            mqActive = false;
+            setCadMarquee(null);
+            return;
+          }
+          const x = Math.min(mqStartX, e.clientX);
+          const y = Math.min(mqStartY, e.clientY);
+          const w = Math.abs(e.clientX - mqStartX);
+          const h = Math.abs(e.clientY - mqStartY);
+          if (w > 5 || h > 5) {
+            setCadMarquee({ x, y, w, h });
+          }
+        }
+      };
+
+      const onPointerUp = (e: PointerEvent) => {
+        if (panActive) {
+          panActive = false;
+          cadRightClickLockRef.current.active = false;
+          cadRightClickLockRef.current.until = performance.now() + 250;
+        }
+        if (mqActive) {
+          mqActive = false;
+          const x1 = Math.min(mqStartX, e.clientX);
+          const y1 = Math.min(mqStartY, e.clientY);
+          const x2 = Math.max(mqStartX, e.clientX);
+          const y2 = Math.max(mqStartY, e.clientY);
+          setCadMarquee(null);
+          if (!gizmoUsed && (x2 - x1 > 6 || y2 - y1 > 6)) {
+            const cam = cadCamRef.current;
+            const mm = cadGetMeshMap();
+            if (cam && mm.size > 0) {
+              const rect = dom.getBoundingClientRect();
+              const found = new Set<string>(mqAdditive ? cadSelectedIdsRef.current : []);
+              const b = new THREE.Box3();
+              const pts = [
+                new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(),
+                new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(),
+                new THREE.Vector3(),
+              ];
+              for (const [id, mesh] of mm.entries()) {
+                mesh.updateWorldMatrix(true, true);
+                b.setFromObject(mesh);
+                if (b.isEmpty()) {
+                  const wpos = new THREE.Vector3();
+                  mesh.getWorldPosition(wpos);
+                  wpos.project(cam);
+                  if (wpos.z < -1 || wpos.z > 1) continue;
+                  const sx = rect.left + (wpos.x * 0.5 + 0.5) * rect.width;
+                  const sy = rect.top + (-wpos.y * 0.5 + 0.5) * rect.height;
+                  if (sx >= x1 && sx <= x2 && sy >= y1 && sy <= y2) found.add(id);
+                  continue;
+                }
+                const mn = b.min;
+                const mx = b.max;
+                pts[0].set(mn.x, mn.y, mn.z);
+                pts[1].set(mn.x, mn.y, mx.z);
+                pts[2].set(mn.x, mx.y, mn.z);
+                pts[3].set(mn.x, mx.y, mx.z);
+                pts[4].set(mx.x, mn.y, mn.z);
+                pts[5].set(mx.x, mn.y, mx.z);
+                pts[6].set(mx.x, mx.y, mn.z);
+                pts[7].set(mx.x, mx.y, mx.z);
+                b.getCenter(pts[8]);
+                let minSx = Infinity, maxSx = -Infinity, minSy = Infinity, maxSy = -Infinity;
+                let anyInFront = false;
+                for (const p of pts) {
+                  p.project(cam);
+                  if (p.z >= -1 && p.z <= 1) {
+                    anyInFront = true;
+                    const sx = rect.left + (p.x * 0.5 + 0.5) * rect.width;
+                    const sy = rect.top + (-p.y * 0.5 + 0.5) * rect.height;
+                    if (sx < minSx) minSx = sx;
+                    if (sx > maxSx) maxSx = sx;
+                    if (sy < minSy) minSy = sy;
+                    if (sy > maxSy) maxSy = sy;
+                  }
+                }
+                if (anyInFront && maxSx >= x1 && minSx <= x2 && maxSy >= y1 && minSy <= y2) {
+                  found.add(id);
+                }
+              }
+              const list = expandWithGroups(found);
+              setCadSelectedIds(list);
+              setSelectedId(list[0] || null);
+            }
+          } else if (!gizmoUsed && !mqAdditive) {
+            setSelectedId(null);
+            setCadSelectedIds([]);
+          }
+        }
+        if (rTracking && e.button === 2) {
+          rTracking = false;
+          const __lock = cadRightClickLockRef.current;
+          __lock.active = false;
+          __lock.until = performance.now() + 350;
+          const dist = Math.hypot(e.clientX - rDownX, e.clientY - rDownY);
+          if (dist < 6 && !e.shiftKey && !e.ctrlKey) {
+            const hitId = pickObjIdAt(e.clientX, e.clientY);
+            if (hitId) {
+              if (!__lock.ids.includes(hitId)) {
+                const next = expandWithGroups([hitId]);
+                __lock.selId = hitId;
+                __lock.ids = next;
+                setCadSelectedIds(next);
+                setSelectedId(hitId);
+              } else {
+                setCadSelectedIds(__lock.ids);
+                setSelectedId(__lock.selId || hitId);
+              }
+            } else if (__lock.selId) {
+              setCadSelectedIds(__lock.ids);
+              setSelectedId(__lock.selId);
+            }
+            const mx = Math.min(e.clientX, window.innerWidth - 235);
+            const my = Math.min(e.clientY, window.innerHeight - 360);
+            setCadCtxMenu({ x: Math.max(8, mx), y: Math.max(8, my) });
+          }
+        }
+      };
+
+      const onCtxMenu = (e: MouseEvent) => {
+        e.preventDefault();
+      };
+
+      window.addEventListener("pointerdown", onWinPointerDown);
+      dom.addEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      dom.addEventListener("contextmenu", onCtxMenu);
+
+      (dom as unknown as { __cadCleanup?: () => void }).__cadCleanup = () => {
+        window.removeEventListener("pointerdown", onWinPointerDown);
+        dom.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        dom.removeEventListener("contextmenu", onCtxMenu);
+      };
+    }, 200);
+
+    return () => {
+      window.clearInterval(attachTimer);
+      const dom = cadRenRef.current?.domElement as unknown as { __cadCleanup?: () => void } | undefined;
+      dom?.__cadCleanup?.();
+    };
+  }, [cadGetMeshMap, cadUpdateObjs]);
+
+  // Desktop-style CAD Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (k === "escape") {
+        setCadCtxMenu(null);
+        setCadMarquee(null);
+        return;
+      }
+      if (!cadIsEditRef.current) {
+        if (k === "f") { e.preventDefault(); cadFocusSelected(); }
+        if (e.key === "Home") { e.preventDefault(); cadResetCamera(); }
+        return;
+      }
+      if (mod && k === "c") { e.preventDefault(); cadCopy(); }
+      else if (mod && k === "x") { e.preventDefault(); cadCut(); }
+      else if (mod && k === "v") { e.preventDefault(); cadPaste(); }
+      else if (mod && k === "d") { e.preventDefault(); cadDuplicate(); }
+      else if (mod && k === "g" && e.shiftKey) { e.preventDefault(); cadUngroupSelected(); }
+      else if (mod && k === "g") { e.preventDefault(); cadGroupSelected(); }
+      else if (mod && k === "a") {
+        e.preventDefault();
+        const all = cadObjectsRef.current.map((o: CadObj) => o.id);
+        setCadSelectedIds(all);
+        if (all[0]) setSelectedId(all[0]);
+      }
+      else if (e.key === "F2") { e.preventDefault(); cadRenameSelected(); }
+      else if (k === "f" && !mod) { e.preventDefault(); cadFocusSelected(); }
+      else if (e.key === "Home") { e.preventDefault(); cadResetCamera(); }
+      else if (e.key === "Delete") {
+        const ids = cadGetActiveIds();
+        if (ids.length > 0) { e.preventDefault(); cadDeleteIds(ids); }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cadCopy, cadCut, cadPaste, cadDuplicate, cadGroupSelected, cadUngroupSelected, cadRenameSelected, cadFocusSelected, cadResetCamera, cadGetActiveIds, cadDeleteIds]);
+
   const [partModalDraft, setPartModalDraft] = useState<CustomPartDraft | null>(null);
   const [partModalBusy, setPartModalBusy] = useState<boolean>(false);
   const [partModalError, setPartModalError] = useState<string>("");
@@ -918,6 +1848,7 @@ export default function Machine3DStudio({
     if (!container) return;
 
     const scene = new THREE.Scene();
+      cadSceneRef.current = scene;
     sceneRef.current = scene;
 
     const wpRoot = new THREE.Group();
@@ -935,10 +1866,12 @@ export default function Machine3DStudio({
     const initH = Math.max(200, container.clientHeight);
 
     const camera = new THREE.PerspectiveCamera(45, initW / initH, 0.1, 120);
+      cadCamRef.current = camera;
     camera.position.set(5.4, 4.2, 5.8);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
+      cadRenRef.current = renderer;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(initW, initH);
     rendererRef.current = renderer;
@@ -961,12 +1894,21 @@ export default function Machine3DStudio({
     scene.add(axes);
 
     const orbit = new OrbitControls(camera, renderer.domElement);
+      cadOrbitRef.current = orbit;
+      orbit.enablePan = true;
+      orbit.screenSpacePanning = true;
+      orbit.mouseButtons = {
+        LEFT: null as unknown as THREE.MOUSE,
+        MIDDLE: THREE.MOUSE.ROTATE,
+        RIGHT: THREE.MOUSE.ROTATE,
+      };
     orbit.enableDamping = true;
     orbit.dampingFactor = 0.08;
     orbit.target.set(0, 0.7, 0);
     orbitRef.current = orbit;
 
     const transform = new TransformControls(camera, renderer.domElement);
+      cadGizmoRef.current = transform;
     transform.setSize(0.95);
     transform.showX = true;
     transform.showY = true;
@@ -1200,6 +2142,53 @@ export default function Machine3DStudio({
     let lastUiSync = 0;
 
     const animate = (now: number) => {
+        // v2.7 sync grouped / multi-selected meshes & update BoxHelpers
+        if (cadIsEditRef.current) {
+          const __ids = cadSelectedIdsRef.current;
+          const __pid = cadSelectedIdRef.current;
+          if (__ids.length > 1 && __pid) {
+            const __mm = cadGetMeshMap();
+            const __pm = __mm.get(__pid);
+            if (__pm) {
+              const __verChanged = cadAnimLastVerRef.current !== cadObjsVerRef.current;
+              cadAnimLastVerRef.current = cadObjsVerRef.current;
+              if (!__verChanged && cadLastPrimaryRef.current.id === __pid) {
+                const __dx = __pm.position.x - cadLastPrimaryRef.current.pos.x;
+                const __dy = __pm.position.y - cadLastPrimaryRef.current.pos.y;
+                const __dz = __pm.position.z - cadLastPrimaryRef.current.pos.z;
+                if (Math.abs(__dx) + Math.abs(__dy) + Math.abs(__dz) > 1e-5) {
+                  for (const __oid of __ids) {
+                    if (__oid === __pid) continue;
+                    const __om = __mm.get(__oid);
+                    if (!__om) continue;
+                    let __nested = false;
+                    let __p = __om.parent;
+                    while (__p) {
+                      for (const __sid of __ids) {
+                        if (__sid !== __oid && __mm.get(__sid) === __p) { __nested = true; break; }
+                      }
+                      if (__nested) break;
+                      __p = __p.parent;
+                    }
+                    if (!__nested) {
+                      __om.position.x += __dx;
+                      __om.position.y += __dy;
+                      __om.position.z += __dz;
+                    }
+                  }
+                }
+              }
+              cadLastPrimaryRef.current.id = __pid;
+              cadLastPrimaryRef.current.pos.copy(__pm.position);
+            }
+          } else {
+            cadLastPrimaryRef.current.id = null;
+          }
+        }
+        for (const __bh of cadBoxHelpersRef.current) {
+          __bh.update();
+        }
+
       animId = requestAnimationFrame(animate);
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
@@ -2844,6 +3833,51 @@ export default function Machine3DStudio({
           <button className="eng-btn sm" onClick={() => setCameraPreset("iso")}>Iso</button>
           <button className="eng-btn sm" onClick={() => setCameraPreset("top")}>Top</button>
           <button className="eng-btn sm" onClick={() => setCameraPreset("front")}>Front</button>
+            <span style={{ width: 1, height: 16, background: "#334155", margin: "0 4px", display: "inline-block" }} />
+            <button
+              type="button"
+              onClick={cadGroupSelected}
+              disabled={cadSelectedIds.length < 2}
+              title="Group Selected (Ctrl+G)"
+              style={{
+                fontSize: 11, padding: "3px 8px", borderRadius: 4,
+                cursor: cadSelectedIds.length >= 2 ? "pointer" : "not-allowed",
+                opacity: cadSelectedIds.length >= 2 ? 1 : 0.72,
+                border: "1px solid #64748b", background: "#1e293b", color: "#f8fafc"
+              }}
+            >
+              {cadT("รวมกรุ๊ป", "Group")}
+            </button>
+            <button
+              type="button"
+              onClick={cadUngroupSelected}
+              disabled={!cadHasGroupSelected}
+              title="Ungroup (Ctrl+Shift+G)"
+              style={{
+                fontSize: 11, padding: "3px 8px", borderRadius: 4,
+                cursor: cadHasGroupSelected ? "pointer" : "not-allowed",
+                opacity: cadHasGroupSelected ? 1 : 0.72,
+                border: "1px solid #64748b", background: "#1e293b", color: "#f8fafc"
+              }}
+            >
+              {cadT("ปลดกรุ๊ป", "Ungroup")}
+            </button>
+            <button
+              type="button"
+              onClick={cadFocusSelected}
+              title="Focus Selected (F)"
+              style={{
+                fontSize: 11, padding: "3px 8px", borderRadius: 4, cursor: "pointer",
+                border: "1px solid #334155", background: "#1e293b", color: "#38bdf8"
+              }}
+            >
+              {cadT("โฟกัส (F)", "Focus")}
+            </button>
+            {cadSelectedIds.length > 1 && (
+              <span style={{ fontSize: 11, color: "#38bdf8", padding: "0 4px", fontWeight: 600 }}>
+                {cadSelectedIds.length} {cadT("ชิ้น", "sel")}
+              </span>
+            )}
         </div>
 
         <div className="subbar-group">
@@ -2990,12 +4024,12 @@ export default function Machine3DStudio({
               {isTh ? "บล็อก" : "Blocks"}
               {selectedBehaviors.length > 0 ? ` (${selectedBehaviors.length})` : ""}
             </button>
-            <button
+            {isSelectedLaser && (<button
               className={`inspector-tab-btn ${inspectorTab === "laser" ? "active" : ""}`}
               onClick={() => setInspectorTab("laser")}
             >
               {isTh ? "เลเซอร์" : "Laser"}
-            </button>
+            </button>)}
             <button
               className={`inspector-tab-btn ${inspectorTab === "logic" ? "active" : ""}`}
               onClick={() => setInspectorTab("logic")}
@@ -3557,6 +4591,122 @@ export default function Machine3DStudio({
           </div>
         </aside>
       </div>
-    </div>
+    
+      {cadMarquee && (
+        <div
+          style={{
+            position: "fixed",
+            left: cadMarquee.x,
+            top: cadMarquee.y,
+            width: cadMarquee.w,
+            height: cadMarquee.h,
+            border: "1.5px solid #38bdf8",
+            background: "rgba(56, 189, 248, 0.16)",
+            pointerEvents: "none",
+            zIndex: 9998,
+          }}
+        />
+      )}
+      {cadCtxMenu && (
+        <div
+          className="cad-ctx-menu"
+          style={{ left: cadCtxMenu.x, top: cadCtxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="cad-ctx-head">
+            {cadSelectedIds.length > 1
+              ? `${cadSelectedIds.length} ${cadT("ชิ้นส่วนที่เลือก", "parts selected")}`
+              : cadSelectedObj
+                ? cadGetName(cadSelectedObj)
+                : cadT("พื้นที่ฉาก 3D", "3D Viewport")}
+          </div>
+          {cadSelectedIds.length > 0 && (
+            <>
+              <button type="button" className="cad-ctx-item" onClick={() => { cadCopy(); setCadCtxMenu(null); }}>
+                <span>{cadT("คัดลอก", "Copy")}</span><span className="cad-ctx-kbd">Ctrl+C</span>
+              </button>
+              <button type="button" className="cad-ctx-item" onClick={() => { cadCut(); setCadCtxMenu(null); }}>
+                <span>{cadT("ตัด", "Cut")}</span><span className="cad-ctx-kbd">Ctrl+X</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="cad-ctx-item"
+            disabled={cadClipboardRef.current.length === 0}
+            onClick={() => { cadPaste(); setCadCtxMenu(null); }}
+          >
+            <span>{cadT("วาง", "Paste")}</span><span className="cad-ctx-kbd">Ctrl+V</span>
+          </button>
+          {cadSelectedIds.length > 0 && (
+            <>
+              <button type="button" className="cad-ctx-item" onClick={() => { cadDuplicate(); setCadCtxMenu(null); }}>
+                <span>{cadT("ทำซ้ำ", "Duplicate")}</span><span className="cad-ctx-kbd">Ctrl+D</span>
+              </button>
+              <div className="cad-ctx-sep" />
+              <button type="button" className="cad-ctx-item" onClick={() => { cadRenameSelected(); setCadCtxMenu(null); }}>
+                <span>{cadT("เปลี่ยนชื่อ", "Rename")}</span><span className="cad-ctx-kbd">F2</span>
+              </button>
+              <button type="button" className="cad-ctx-item" onClick={() => { setInspectorTab("blocks"); setCadCtxMenu(null); }}>
+                <span>{cadT("ผูกแท็ก / Blocks", "Bind Tag / Blocks")}</span><span className="cad-ctx-kbd">Tag</span>
+              </button>
+              <button type="button" className="cad-ctx-item" onClick={() => { cadToggleLaserTool(); setCadCtxMenu(null); }}>
+                <span>{isSelectedLaser ? cadT("ยกเลิกเป็นหัวเลเซอร์", "Remove Laser Role") : cadT("ตั้งเป็นหัวเลเซอร์", "Set as Laser Head")}</span>
+                <span className="cad-ctx-kbd">Laser</span>
+              </button>
+              <div className="cad-ctx-sep" />
+              <button
+                type="button"
+                className="cad-ctx-item"
+                disabled={cadSelectedIds.length < 2}
+                onClick={() => { cadGroupSelected(); setCadCtxMenu(null); }}
+              >
+                <span>{cadT("รวมกรุ๊ป", "Group")}</span><span className="cad-ctx-kbd">Ctrl+G</span>
+              </button>
+              <button
+                type="button"
+                className="cad-ctx-item"
+                disabled={!cadHasGroupSelected}
+                onClick={() => { cadUngroupSelected(); setCadCtxMenu(null); }}
+              >
+                <span>{cadT("ปลดกรุ๊ป", "Ungroup")}</span><span className="cad-ctx-kbd">Ctrl+Shift+G</span>
+              </button>
+            </>
+          )}
+          <div className="cad-ctx-sep" />
+          <button
+            type="button"
+            className="cad-ctx-item"
+            onClick={() => {
+              const all = cadObjectsRef.current.map((o) => o.id);
+              setCadSelectedIds(all);
+              if (all[0]) setSelectedId(all[0]);
+              setCadCtxMenu(null);
+            }}
+          >
+            <span>{cadT("เลือกทั้งหมด", "Select All")}</span><span className="cad-ctx-kbd">Ctrl+A</span>
+          </button>
+          <button type="button" className="cad-ctx-item" onClick={() => { cadFocusSelected(); setCadCtxMenu(null); }}>
+            <span>{cadT("โฟกัสกล้อง", "Focus View")}</span><span className="cad-ctx-kbd">F</span>
+          </button>
+          <button type="button" className="cad-ctx-item" onClick={() => { cadResetCamera(); setCadCtxMenu(null); }}>
+            <span>{cadT("รีเซ็ตมุมกล้อง", "Reset Camera")}</span><span className="cad-ctx-kbd">Home</span>
+          </button>
+          {cadSelectedIds.length > 0 && (
+            <>
+              <div className="cad-ctx-sep" />
+              <button
+                type="button"
+                className="cad-ctx-item cad-ctx-danger"
+                onClick={() => { cadDeleteIds(cadGetActiveIds()); setCadCtxMenu(null); }}
+              >
+                <span>{cadT("ลบชิ้นส่วน", "Delete")}</span><span className="cad-ctx-kbd">Del</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+</div>
   );
 }

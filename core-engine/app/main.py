@@ -44,6 +44,7 @@ def reload_tags_from_store() -> None:
 
 class SceneObjectItem(BaseModel):
     id: str
+    groupId: str | None = None
     modelUrl: str | None = None
     type: str
     name: str

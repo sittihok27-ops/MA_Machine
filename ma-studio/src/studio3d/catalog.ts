@@ -33,6 +33,7 @@ export interface CustomPartItem {
   behaviors: PartBehavior[];
   updatedAt?: string;
   modelUrl?: string;
+  groupId?: string;
 }
 
 export interface CustomLibraryData {
@@ -56,6 +57,7 @@ export interface SceneObjectItem {
   behaviors?: PartBehavior[];
   solidCollider?: boolean;
   modelUrl?: string;
+  groupId?: string;
 }
 
 export function getEffectiveBehaviors(item: SceneObjectItem): PartBehavior[] {

@@ -2309,3 +2309,71 @@ body {
 .custom-cat-pill {
   border-color: var(--accent) !important;
 }
+
+
+/* v2.7 CAD Context Menu */
+.cad-ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 220px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cad-ctx-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: #38bdf8;
+  padding: 5px 8px;
+  border-bottom: 1px solid #1e293b;
+  margin-bottom: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cad-ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.cad-ctx-item:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.18);
+  color: #ffffff;
+}
+.cad-ctx-item:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.cad-ctx-kbd {
+  font-size: 10px;
+  color: #94a3b8;
+  font-family: monospace;
+}
+.cad-ctx-sep {
+  height: 1px;
+  background: #1e293b;
+  margin: 3px 4px;
+}
+.cad-ctx-danger {
+  color: #f87171;
+}
+.cad-ctx-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
